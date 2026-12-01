@@ -1,0 +1,33 @@
+# Illawarra Escarpment Traverse demo (illawarra.364.digital) — build 017.
+# Cloudflare Worker config for GitHub auto-deploy.
+#
+# keep_vars = true leaves every dashboard Variable and Secret alone on deploy
+# (RESEND_API_KEY). Secrets are never in git.
+
+name = "illawarra"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+keep_vars = true
+
+routes = [
+  { pattern = "illawarra.364.digital", custom_domain = true }
+]
+
+# D1 — this demo's own database: entries (Race 1 copied in + demo entries) and results.
+[[d1_databases]]
+binding = "DB"
+database_name = "illawarra-demo"
+database_id = "68a21c87-5aa7-4c62-a262-0feb90965947"
+
+# D1 — RUN21SYD Race 1 timing (My Lappy). READ ONLY: copied from once, on the
+# first request, and never written to.
+[[d1_databases]]
+binding = "TIMING_DB"
+database_name = "run21syd-timing-2026"
+database_id = "f9dfb8be-6ab3-4e27-93ab-eb4e70376eab"
+
+# Service binding to the Race 1 timing Worker — photos come through its public
+# photo route, which checks the bib is on the photo.
+[[services]]
+binding = "TIMING"
+service = "run21syd-timing-2026"

@@ -1,0 +1,702 @@
+/**
+ * ILLAWARRA ESCARPMENT TRAVERSE — 364 demonstration Worker
+ * Build 017 · ILLA · 2027 · DEMO · illawarra.364.digital
+ * ---------------------------------------------------------------------------
+ * A sandbox for a meeting (Friday 4 December 2026, 9am Sydney time).
+ * Nothing is sold: there is no checkout and no card.
+ *
+ * LINEAGE
+ *   Copied from build 009 RUN21SYD (Worker `run21sydney`): the same entry
+ *   questions (distance, name, gender, age group, phone in international
+ *   form, email), the same D1-first storage, the same bib-on-entry rule and the
+ *   same public lookup. Shopify, passes, the race picker, entry protection,
+ *   waves and Manage my registration are not carried over. The look is the
+ *   Traverse's own website (dark green, gold, stone; Bebas Neue and Poppins;
+ *   square-cornered buttons), not Run 21's.
+ *
+ * PAGES
+ *   /            Sign up — the event in their style, then the entry form.
+ *   /lookup      Find an entry. Live: results drop in with each letter typed.
+ *   /results     Results by distance. Tap a runner for their page and photos.
+ *   /results/<bib>  One runner: time, placings, photos (hero first).
+ *
+ * EXAMPLE DATA — RUN21SYD RACE 1 (15 November 2026)
+ *   On the first request this Worker copies Race 1 from the My Lappy timing
+ *   database (binding TIMING_DB -> run21syd-timing-2026, read only) into its
+ *   own D1 (binding DB -> illawarra-demo):
+ *     21 KM -> 19KM · 10 KM and 5 KM -> 6KM
+ *     Surnames replaced (scrambled). No emails, no phone numbers.
+ *     Bibs kept, so each runner's photos still match.
+ *   The timing database is only ever read. Entrant data never goes in git.
+ *   Photos come from the Race 1 timing Worker through the service binding
+ *   TIMING -> run21syd-timing-2026 (its public photo route checks the bib is on
+ *   the photo), so this Worker needs no photo storage of its own.
+ *
+ * NEW ENTRIES
+ *   Saved straight away with the next bib after the last one (Race 1 ended at
+ *   1157, so the first demo entry is 1158). The confirmation email goes from
+ *   Shane at 364.digital through Resend when the RESEND_API_KEY secret is set;
+ *   without it the entry still saves and the screen says no email was sent.
+ *
+ * BUILD stamp below is reported by /api/health. Bump it on every change.
+ */
+
+const BUILD = '017-1.0';
+/*
+ * CHANGELOG (newest first, old entries never edited)
+ *   017-1.0  2 Dec 2026  First build: sign up, lookup, results with photos,
+ *                        Race 1 copied in, confirmation email.
+ */
+
+// ------------------------------------------------------------------ EVENT
+const EVENT = {
+  name: 'Illawarra Escarpment Traverse',
+  year: '2027',
+  dateLong: 'Saturday 30 October 2027',
+  dateShort: 'Saturday 30 October',
+  place: 'Illawarra, NSW',
+  theirSite: 'https://illawarraescarpmenttraverse.au/',
+  sender: 'Shane at 364.digital <shane@364.digital>',
+  currency: 'AUD',
+};
+
+const ASSET = 'https://illawarraescarpmenttraverse.au/wp-content/uploads/';
+const IMG = {
+  logo: ASSET + '2026/05/logo-1.webp',
+  hero: ASSET + '2026/06/TrailCrew-01.webp',
+  c6: ASSET + '2026/06/5-1024x768.webp',
+  c19: ASSET + '2026/06/6-1024x768.webp',
+};
+
+const DISTANCES = {
+  '6KM': {
+    label: '6KM', price: 50, start: '10:00am', startPlace: 'Hopetoun Park, Bulli Tops',
+    cutoff: '2 hours', gain: '~100m', level: 'Moderate', tag: 'Perfect for all levels',
+    blurb: 'A stunning shorter course with rolling trails, coastal lookouts, and a rewarding finish.',
+    terrain: 'Single track, fire trails, coastal paths',
+    gear: ['1 litre of water', 'Snake bandage (7.5cm × 2.3m)', 'Space blanket'],
+    img: IMG.c6,
+  },
+  '19KM': {
+    label: '19KM', price: 100, start: '7:00am', startPlace: 'Stanwell Park Beach Reserve',
+    cutoff: '5 hours', gain: '~700m', level: 'Hard', tag: 'Built for adventure',
+    blurb: 'A challenging climb through escarpment trails, forests, and ridgelines with unbeatable views.',
+    terrain: 'Technical trails, ridgelines, rocky sections',
+    gear: ['1 litre of water', 'Mobile phone', 'Two portions of food', 'Snake bandage (7.5cm × 2.3m)', 'Space blanket'],
+    img: IMG.c19,
+  },
+};
+const DIST_ORDER = ['19KM', '6KM'];
+const MAP_FROM_R1 = { '21KM': '19KM', '10KM': '6KM', '5KM': '6KM' };
+
+const AGE_GROUPS = ['10-19', '20-29', '30-39', '40-49', '50-59', '60-69', '70-79', '80+'];
+const GENDERS = { M: 'Male', F: 'Female', X: 'X' };
+const FIRST_NEW_BIB = 1158;
+
+// Phone: the country code sits inside the number box. Short labels so the closed
+// control leaves room for the number on a phone. Saved in full E.164 form.
+const COUNTRIES = [
+  ['AU', '61'], ['NZ', '64'], ['UK', '44'], ['US', '1'], ['CA', '1'], ['IE', '353'], ['ZA', '27'],
+  ['SG', '65'], ['HK', '852'], ['IN', '91'], ['CN', '86'], ['JP', '81'], ['KR', '82'], ['PH', '63'],
+  ['ID', '62'], ['MY', '60'], ['TH', '66'], ['VN', '84'], ['FR', '33'], ['DE', '49'], ['IT', '39'],
+  ['ES', '34'], ['NL', '31'], ['BR', '55'], ['MX', '52'], ['FJ', '679'], ['WS', '685'], ['TO', '676'],
+];
+
+// Scrambled surnames for the Race 1 runners: chosen by bib so they never change between visits.
+const SURNAMES = [
+  'Harper', 'Whitlock', 'Delaney', 'Moreton', 'Calloway', 'Ashby', 'Brennan', 'Carrington', 'Dalton', 'Ellery',
+  'Fairbairn', 'Garnett', 'Hollis', 'Iredale', 'Jarvis', 'Kendrick', 'Langford', 'Mercer', 'Norland', 'Oakes',
+  'Pemberton', 'Quinlan', 'Radford', 'Sherwood', 'Tolland', 'Upton', 'Vance', 'Wakefield', 'Yardley', 'Ainslie',
+  'Bellamy', 'Corbett', 'Drummond', 'Everett', 'Fenwick', 'Galloway', 'Hastings', 'Ingram', 'Keating', 'Lockhart',
+  'Marlowe', 'Nesbitt', 'Ogilvie', 'Prescott', 'Rowntree', 'Stanton', 'Thornton', 'Varley', 'Whitfield', 'Ashworth',
+  'Blackwood', 'Chandler', 'Dempsey', 'Elliston', 'Forsyth', 'Gresham', 'Holloway', 'Kingsley', 'Lennox', 'Maddox',
+  'Northcott', 'Pryce', 'Rutherford', 'Sinclair', 'Talbot', 'Underwood', 'Westbrook', 'Bramley', 'Colville', 'Darby',
+];
+
+// ------------------------------------------------------------------ ROUTER
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    const p = url.pathname.replace(/\/+$/, '') || '/';
+    try {
+      await ensureReady(env);
+      if (request.method === 'GET') {
+        if (p === '/') return html(pageSignUp());
+        if (p === '/lookup') return html(pageLookup());
+        if (p === '/results') return html(pageResults());
+        const rb = p.match(/^\/results\/(\d+)$/);
+        if (rb) return html(pageRunner(rb[1]));
+        if (p === '/api/health') return json(await health(env));
+        if (p === '/api/lookup') return json(await apiLookup(env, url.searchParams.get('q') || ''));
+        if (p === '/api/results') return json(await apiResults(env));
+        const ar = p.match(/^\/api\/runner\/(\d+)$/);
+        if (ar) return json(await apiRunner(env, ar[1]));
+        const ph = p.match(/^\/photo\/(\d+)\/([A-Za-z0-9_-]+)$/);
+        if (ph) return await photo(env, ph[1], ph[2]);
+      }
+      if (request.method === 'POST' && p === '/api/enter') return json(await apiEnter(env, await request.json().catch(() => ({}))));
+      return html(pageShell('Not found', '<section class="band"><div class="wrap"><h1 class="h-dark">Page not found</h1><p><a class="btn btn-line" href="/">Back to sign up</a></p></div></section>', ''), 404);
+    } catch (err) {
+      return json({ ok: false, error: 'Something went wrong: ' + (err && err.message ? err.message : String(err)) }, 500);
+    }
+  },
+};
+
+// ------------------------------------------------------------------ DATABASE
+let READY = false;
+async function ensureReady(env) {
+  if (READY) return;
+  if (!env.DB) throw new Error('The D1 binding DB (illawarra-demo) is missing.');
+  await env.DB.batch([
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS entries (
+      bib INTEGER PRIMARY KEY, distance TEXT NOT NULL, fname TEXT NOT NULL, lname TEXT NOT NULL,
+      gender TEXT, age_group TEXT, email TEXT, phone_e164 TEXT, source TEXT NOT NULL, created_at INTEGER NOT NULL)`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS results (
+      bib INTEGER PRIMARY KEY, time_ms INTEGER, status TEXT NOT NULL, from_race TEXT)`),
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)'),
+  ]);
+  const seeded = await env.DB.prepare("SELECT v FROM meta WHERE k = 'seeded_at'").first();
+  if (!seeded) await seedFromRace1(env);
+  READY = true;
+}
+
+// Copy RUN21SYD Race 1 in: relabelled, surnames scrambled, no contact details.
+async function seedFromRace1(env) {
+  if (!env.TIMING_DB) throw new Error('The D1 binding TIMING_DB (run21syd-timing-2026) is missing, so Race 1 cannot be copied in.');
+  const rows = (await env.TIMING_DB.prepare(
+    'SELECT bib, first_name, gender, age, race_id, dq, COALESCE(net_ms, gun_time_ms) AS t, (finish_ms IS NOT NULL) AS fin, (start_ms IS NOT NULL OR finish_ms IS NOT NULL) AS seen FROM tm_entries'
+  ).all()).results || [];
+  const now = Date.now();
+  const stmts = [];
+  for (const r of rows) {
+    const bib = parseInt(r.bib, 10);
+    const dist = MAP_FROM_R1[r.race_id];
+    if (!bib || !dist) continue;
+    const g = ['M', 'F', 'X'].indexOf(r.gender) >= 0 ? r.gender : null;
+    const age = AGE_GROUPS.indexOf(r.age) >= 0 ? r.age : null;
+    stmts.push(env.DB.prepare('INSERT OR IGNORE INTO entries (bib, distance, fname, lname, gender, age_group, email, phone_e164, source, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)')
+      .bind(bib, dist, tidyName(r.first_name), SURNAMES[bib % SURNAMES.length], g, age, 'R1', now));
+    let status = 'DNS';
+    if (r.dq) status = 'DQ';
+    else if (r.fin && r.t) status = 'FIN';
+    else if (r.seen) status = 'DNF';
+    stmts.push(env.DB.prepare('INSERT OR IGNORE INTO results (bib, time_ms, status, from_race) VALUES (?, ?, ?, ?)')
+      .bind(bib, status === 'FIN' ? r.t : null, status, r.race_id));
+  }
+  for (let i = 0; i < stmts.length; i += 80) await env.DB.batch(stmts.slice(i, i + 80));
+  await env.DB.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('seeded_at', ?)").bind(String(now)).run();
+}
+
+function tidyName(s) {
+  s = String(s || '').trim().replace(/\s+/g, ' ');
+  if (!s) return s;
+  if (s === s.toUpperCase() || s === s.toLowerCase()) s = s.toLowerCase().replace(/(^|[\s'-])([a-z])/g, (m, a, b) => a + b.toUpperCase());
+  return s;
+}
+
+async function health(env) {
+  const n = await env.DB.prepare("SELECT COUNT(*) AS n, SUM(source = 'R1') AS r1, SUM(source = 'DEMO') AS demo, MAX(bib) AS last FROM entries").first();
+  return {
+    build: BUILD,
+    db: true,
+    timingDb: !!env.TIMING_DB,
+    photos: !!env.TIMING,
+    email: !!env.RESEND_API_KEY,
+    entries: n.n, race1: n.r1, demo: n.demo || 0, lastBib: n.last,
+  };
+}
+
+// ------------------------------------------------------------------ ENTER
+function phoneE164(dial, raw) {
+  dial = String(dial || '').replace(/\D/g, '');
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  if (s.charAt(0) === '+') { const d = s.replace(/\D/g, ''); return d.length >= 7 ? '+' + d : ''; }
+  let d = s.replace(/\D/g, '');
+  if (d.indexOf('00') === 0) { d = d.slice(2); return d.length >= 7 ? '+' + d : ''; }
+  if (d.charAt(0) === '0') d = d.slice(1);
+  else if (dial && d.indexOf(dial) === 0 && d.length - dial.length >= 7) d = d.slice(dial.length);
+  if (d.length < 6) return '';
+  return '+' + dial + d;
+}
+
+async function apiEnter(env, b) {
+  const dist = DISTANCES[b.distance] ? b.distance : null;
+  const fname = String(b.fname || '').trim().slice(0, 60);
+  const lname = String(b.lname || '').trim().slice(0, 60);
+  const gender = GENDERS[b.gender] ? b.gender : null;
+  const age = AGE_GROUPS.indexOf(b.age) >= 0 ? b.age : null;
+  const email = String(b.email || '').trim().toLowerCase().slice(0, 120);
+  const phone = phoneE164(b.dial, b.phone);
+  if (!dist) return { ok: false, error: 'Choose a distance.' };
+  if (!fname || !lname) return { ok: false, error: 'Type a first name and a last name.' };
+  if (!gender) return { ok: false, error: 'Choose a gender.' };
+  if (!age) return { ok: false, error: 'Choose an age group.' };
+  if (!phone) return { ok: false, error: 'Type a mobile number.' };
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return { ok: false, error: 'Type an email address we can send your confirmation to.' };
+  let bib = 0;
+  for (let attempt = 0; attempt < 5 && !bib; attempt++) {
+    const m = await env.DB.prepare('SELECT MAX(bib) AS m FROM entries').first();
+    const next = Math.max(FIRST_NEW_BIB, (m && m.m ? m.m : 0) + 1);
+    const r = await env.DB.prepare('INSERT OR IGNORE INTO entries (bib, distance, fname, lname, gender, age_group, email, phone_e164, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(next, dist, fname, lname, gender, age, email, phone, 'DEMO', Date.now()).run();
+    if (r.meta && r.meta.changes) bib = next;
+  }
+  if (!bib) return { ok: false, error: 'Could not give out a race number. Try again.' };
+  const mail = await sendConfirmation(env, { bib, dist, fname, lname, email });
+  return { ok: true, bib, distance: dist, fname, email, emailed: mail.ok, emailNote: mail.note };
+}
+
+async function sendConfirmation(env, e) {
+  if (!env.RESEND_API_KEY) return { ok: false, note: 'Email is not switched on for this demo yet (RESEND_API_KEY not set).' };
+  const d = DISTANCES[e.dist];
+  const gear = d.gear.map((g) => '<li style="margin:0 0 4px">' + esc(g) + '</li>').join('');
+  const body = `<!doctype html><html><body style="margin:0;background:#ECE9E4;font-family:Poppins,Arial,sans-serif;color:#222921">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#ECE9E4;padding:24px 0"><tr><td align="center">
+<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#ffffff">
+<tr><td style="background:#222921;padding:22px 28px"><img src="${IMG.logo}" alt="${esc(EVENT.name)}" height="56" style="display:block;height:56px"></td></tr>
+<tr><td style="padding:30px 28px 8px">
+<div style="font-family:'Bebas Neue',Impact,Arial,sans-serif;font-size:34px;letter-spacing:2px;color:#0A0804;line-height:1.1">YOU'RE IN, ${esc(e.fname.toUpperCase())}</div>
+<div style="width:56px;height:3px;background:#CCA976;margin:14px 0 18px"></div>
+<p style="font-size:15px;line-height:1.6;margin:0 0 18px">Thanks for entering the ${esc(EVENT.name)} ${EVENT.year}. Here are your details for race day.</p>
+<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border:1px solid #e4e1da;margin:0 0 20px">
+<tr><td style="padding:16px 18px;background:#222921;color:#ECE9E4;font-family:'Bebas Neue',Impact,Arial,sans-serif;letter-spacing:2px;font-size:18px">RACE NUMBER</td>
+<td style="padding:16px 18px;background:#222921;color:#CCA976;font-family:'Bebas Neue',Impact,Arial,sans-serif;font-size:40px;letter-spacing:2px;text-align:right">${e.bib}</td></tr>
+<tr><td style="padding:12px 18px;border-top:1px solid #e4e1da;font-size:14px">Name</td><td style="padding:12px 18px;border-top:1px solid #e4e1da;font-size:14px;text-align:right"><strong>${esc(e.fname)} ${esc(e.lname)}</strong></td></tr>
+<tr><td style="padding:12px 18px;border-top:1px solid #e4e1da;font-size:14px">Distance</td><td style="padding:12px 18px;border-top:1px solid #e4e1da;font-size:14px;text-align:right"><strong>${d.label}</strong></td></tr>
+<tr><td style="padding:12px 18px;border-top:1px solid #e4e1da;font-size:14px">Date</td><td style="padding:12px 18px;border-top:1px solid #e4e1da;font-size:14px;text-align:right"><strong>${EVENT.dateLong}</strong></td></tr>
+<tr><td style="padding:12px 18px;border-top:1px solid #e4e1da;font-size:14px">Start</td><td style="padding:12px 18px;border-top:1px solid #e4e1da;font-size:14px;text-align:right"><strong>${d.start}, ${esc(d.startPlace)}</strong></td></tr>
+<tr><td style="padding:12px 18px;border-top:1px solid #e4e1da;font-size:14px">Cut-off</td><td style="padding:12px 18px;border-top:1px solid #e4e1da;font-size:14px;text-align:right"><strong>${d.cutoff}</strong></td></tr>
+</table>
+<div style="font-family:'Bebas Neue',Impact,Arial,sans-serif;font-size:22px;letter-spacing:2px;color:#0A0804;margin:0 0 8px">MANDATORY GEAR FOR THE ${d.label}</div>
+<ul style="font-size:14px;line-height:1.5;margin:0 0 20px;padding-left:20px">${gear}</ul>
+<p style="font-size:14px;line-height:1.6;margin:0 0 8px">Bib pickup opens one hour before your start at the start area. Both courses finish at Hopetoun Park, Bulli Tops.</p>
+</td></tr>
+<tr><td style="padding:18px 28px 26px;font-size:12px;line-height:1.5;color:#6b6f69;border-top:1px solid #eee">This is a 364 Digital demonstration entry. Nothing has been charged.</td></tr>
+</table></td></tr></table></body></html>`;
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + env.RESEND_API_KEY, 'content-type': 'application/json' },
+      body: JSON.stringify({ from: EVENT.sender, to: [e.email], subject: "You're in — " + EVENT.name + ' ' + EVENT.year + ' · Race number ' + e.bib, html: body }),
+    });
+    if (!res.ok) return { ok: false, note: 'The email did not send (Resend said ' + res.status + ').' };
+    return { ok: true, note: '' };
+  } catch (err) {
+    return { ok: false, note: 'The email did not send.' };
+  }
+}
+
+// ------------------------------------------------------------------ LOOKUP + RESULTS
+async function apiLookup(env, q) {
+  q = String(q || '').trim().toLowerCase();
+  if (!q) return { rows: [] };
+  const like = '%' + q + '%';
+  const rows = (await env.DB.prepare(
+    "SELECT e.bib, e.fname, e.lname, e.distance, e.gender, e.age_group, r.status FROM entries e LEFT JOIN results r ON r.bib = e.bib WHERE LOWER(e.fname || ' ' || e.lname) LIKE ? OR LOWER(e.lname) LIKE ? OR CAST(e.bib AS TEXT) = ? ORDER BY e.lname, e.fname LIMIT 40"
+  ).bind(like, like, q).all()).results || [];
+  return { rows: rows.map((r) => ({ bib: r.bib, name: r.fname + ' ' + r.lname, distance: r.distance, gender: GENDERS[r.gender] || '', age: r.age_group || '', result: r.status === 'FIN' })) };
+}
+
+async function rankedResults(env) {
+  const rows = (await env.DB.prepare(
+    'SELECT e.bib, e.fname, e.lname, e.distance, e.gender, e.age_group, r.time_ms, r.status FROM results r JOIN entries e ON e.bib = r.bib'
+  ).all()).results || [];
+  const out = {};
+  for (const d of DIST_ORDER) {
+    const fin = rows.filter((r) => r.distance === d && r.status === 'FIN').sort((a, b) => a.time_ms - b.time_ms);
+    const g = {}, ag = {};
+    fin.forEach((r, i) => {
+      r.place = i + 1;
+      g[r.gender] = (g[r.gender] || 0) + 1; r.gPlace = g[r.gender];
+      const k = r.gender + '|' + r.age_group; ag[k] = (ag[k] || 0) + 1; r.agPlace = ag[k];
+    });
+    const dnf = rows.filter((r) => r.distance === d && r.status === 'DNF').sort((a, b) => a.lname.localeCompare(b.lname));
+    out[d] = { finishers: fin, dnf, genderCount: g };
+  }
+  return out;
+}
+
+async function apiResults(env) {
+  const r = await rankedResults(env);
+  const pack = (x) => ({ bib: x.bib, name: x.fname + ' ' + x.lname, gender: x.gender, age: x.age_group, time: fmtTime(x.time_ms), place: x.place, gPlace: x.gPlace });
+  const out = {};
+  for (const d of DIST_ORDER) out[d] = { finishers: r[d].finishers.map(pack), dnf: r[d].dnf.map((x) => ({ bib: x.bib, name: x.fname + ' ' + x.lname, gender: x.gender, age: x.age_group })) };
+  return { distances: out };
+}
+
+async function apiRunner(env, bib) {
+  bib = parseInt(bib, 10);
+  const e = await env.DB.prepare('SELECT e.*, r.status, r.time_ms FROM entries e LEFT JOIN results r ON r.bib = e.bib WHERE e.bib = ?').bind(bib).first();
+  if (!e) return { ok: false, error: 'No runner with that race number.' };
+  const r = await rankedResults(env);
+  const d = r[e.distance] || { finishers: [], genderCount: {} };
+  const me = d.finishers.find((x) => x.bib === bib);
+  let photos = [], hero = null;
+  if (env.TIMING && e.source === 'R1' && e.status !== 'DQ') {
+    try {
+      const res = await env.TIMING.fetch('https://timing/api/public/photos/' + bib);
+      if (res.ok) {
+        const j = await res.json();
+        photos = (j.photos || []).map((p) => ({ src: '/photo/' + bib + '/' + p.id, point: p.point || '', at: p.at }));
+        if (j.hero) hero = '/photo/' + bib + '/' + j.hero;
+      }
+    } catch (err) { /* photos are a bonus; the result still shows */ }
+  }
+  if (!hero && photos.length) hero = photos[photos.length - 1].src;
+  return {
+    ok: true,
+    bib, name: e.fname + ' ' + e.lname, fname: e.fname, distance: e.distance,
+    gender: GENDERS[e.gender] || '', genderCode: e.gender, age: e.age_group || '',
+    status: e.status || 'ENTERED', time: me ? fmtTime(me.time_ms) : '',
+    place: me ? me.place : null, of: d.finishers.length,
+    gPlace: me ? me.gPlace : null, gOf: me ? d.genderCount[e.gender] : null,
+    agPlace: me ? me.agPlace : null,
+    photos, hero,
+  };
+}
+
+async function photo(env, bib, frame) {
+  if (!env.TIMING) return new Response('Photos are not connected', { status: 404 });
+  const res = await env.TIMING.fetch('https://timing/api/public/photo/' + bib + '/' + encodeURIComponent(frame));
+  if (!res.ok) return new Response('Not found', { status: 404 });
+  return new Response(res.body, { headers: { 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=86400' } });
+}
+
+function fmtTime(ms) {
+  if (!ms && ms !== 0) return '';
+  const s = Math.round(ms / 1000);
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
+  return h + ':' + String(m).padStart(2, '0') + ':' + String(x).padStart(2, '0');
+}
+
+// ------------------------------------------------------------------ HTML
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function html(s, status) { return new Response(s, { status: status || 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } }); }
+function json(o, status) { return new Response(JSON.stringify(o), { status: status || 200, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } }); }
+
+const CSS = `
+:root{--green:#222921;--gold:#CCA976;--stone:#ECE9E4;--ink:#0A0804;--text:#222921;--muted:#5d625b;--line:#e4e1da;--white:#fff}
+*{box-sizing:border-box}html,body{margin:0}
+body{font-family:Poppins,system-ui,sans-serif;color:var(--text);background:#fff;font-size:15px;line-height:1.6;-webkit-font-smoothing:antialiased}
+a{color:inherit}img{max-width:100%;display:block}
+.wrap{max-width:1180px;margin:0 auto;padding:0 28px}
+.bebas,h1,h2,h3,.btn,.nav a{font-family:'Bebas Neue',Impact,sans-serif;font-weight:400;text-transform:uppercase}
+h1,h2,h3{margin:0;line-height:1.05}
+.rule{width:66px;height:3px;background:var(--gold);margin:18px 0 22px}
+header.top{background:var(--green);position:sticky;top:0;z-index:20}
+header.top .wrap{display:flex;align-items:center;justify-content:space-between;height:74px}
+header.top .logo img{height:62px;margin-top:14px}
+.nav{display:flex;gap:30px}
+.nav a{color:var(--gold);text-decoration:none;font-size:18px;letter-spacing:1px;padding:6px 0;border-bottom:2px solid transparent}
+.nav a.on,.nav a:hover{border-bottom-color:var(--gold)}
+.btn{display:inline-flex;align-items:center;gap:10px;font-size:20px;letter-spacing:1px;border-radius:3px;padding:12px 22px;text-decoration:none;cursor:pointer;border:2px solid var(--gold);line-height:1}
+.btn-gold{background:var(--gold);color:var(--green)}
+.btn-outline{background:transparent;color:var(--gold)}
+.btn-line{background:#fff;color:#000;border-width:1px}
+.btn:disabled{opacity:.55;cursor:default}
+.hero{position:relative;min-height:560px;display:flex;align-items:center;background:var(--green) center/cover no-repeat;border-bottom:3px solid var(--gold)}
+.hero:before{content:"";position:absolute;inset:0;background:linear-gradient(90deg,rgba(20,24,19,.78) 0%,rgba(20,24,19,.35) 55%,rgba(20,24,19,.1) 100%)}
+.hero .wrap{position:relative;width:100%}
+.hero h1{color:var(--stone);font-size:clamp(48px,7.4vw,85px);letter-spacing:2px;max-width:640px}
+.hero p{color:var(--stone);font-size:19px;font-weight:500;margin:0 0 26px;line-height:1.55}
+.hero .btns{display:flex;gap:16px;flex-wrap:wrap}
+.strip{background:var(--green)}
+.strip .wrap{display:grid;grid-template-columns:repeat(3,1fr)}
+.strip .it{display:flex;align-items:center;gap:18px;justify-content:center;padding:30px 12px;border-left:1px solid var(--gold)}
+.strip .it:first-child{border-left:0}
+.strip svg{width:40px;height:40px;fill:var(--gold);flex:none}
+.strip b{display:block;font-family:'Bebas Neue',Impact,sans-serif;font-weight:400;color:var(--stone);font-size:26px;letter-spacing:3px;line-height:1.1}
+.strip span{color:var(--stone);font-size:13px;text-transform:uppercase}
+.band{padding:70px 0}
+.band.alt{background:#f7f6f3}
+.h-dark{color:var(--ink);font-size:32px;letter-spacing:4px}
+.lead{max-width:760px;font-size:15px}
+.cards{display:grid;grid-template-columns:1fr 1fr;gap:26px;margin-top:10px}
+.card{border:1px solid var(--line);background:#fff}
+.card .pic{position:relative;aspect-ratio:4/3;background:#ddd center/cover}
+.card .pic span{position:absolute;left:0;bottom:0;background:var(--green);color:#fff;padding:8px 14px;font-size:17px}
+.card .in{padding:24px 26px}
+.card .tag{color:var(--gold);font-family:'Bebas Neue',Impact,sans-serif;letter-spacing:3px;font-size:20px}
+.card .loc{font-weight:600;font-size:14px;margin:2px 0 10px}
+.facts{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line);margin-top:16px}
+.facts div{padding:12px 4px 0;font-size:12px;color:var(--muted);text-transform:uppercase}
+.facts b{display:block;font-family:'Bebas Neue',Impact,sans-serif;font-weight:400;color:var(--ink);font-size:22px;letter-spacing:1px}
+.sched{list-style:none;margin:0;padding:0;max-width:760px}
+.sched li{display:flex;gap:22px;padding:14px 0;border-bottom:1px solid var(--line)}
+.sched li b{font-family:'Bebas Neue',Impact,sans-serif;font-weight:400;font-size:22px;letter-spacing:1px;min-width:120px;color:var(--ink)}
+.form{max-width:760px}
+.step{margin:0 0 30px}
+.step h3{font-size:22px;letter-spacing:3px;color:var(--ink);margin-bottom:12px}
+.choices{display:flex;flex-wrap:wrap;gap:10px}
+.choice{font-family:'Bebas Neue',Impact,sans-serif;font-size:20px;letter-spacing:1px;background:#fff;border:1px solid #cfcac0;border-radius:3px;padding:12px 20px;cursor:pointer;color:var(--ink)}
+.choice.on{background:var(--green);border-color:var(--green);color:var(--gold)}
+.dist{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.dist .choice{text-align:left;padding:18px 20px;display:block}
+.dist .choice small{display:block;font-family:Poppins,sans-serif;font-size:13px;letter-spacing:0;text-transform:none;color:var(--muted);margin-top:4px}
+.dist .choice.on small{color:var(--stone)}
+.dist .price{float:right;font-size:28px}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+label.f{display:block;font-size:13px;font-weight:600;margin:0 0 6px}
+input.t{width:100%;font:inherit;font-size:16px;padding:13px 14px;border:1px solid #cfcac0;border-radius:3px;background:#fff;color:var(--ink)}
+input.t:focus,.phone:focus-within{outline:2px solid var(--gold);outline-offset:0;border-color:var(--gold)}
+.phone{display:flex;border:1px solid #cfcac0;border-radius:3px;background:#fff}
+.phone select{font:inherit;font-size:15px;border:0;border-right:1px solid #cfcac0;background:#f7f6f3;padding:0 10px;border-radius:3px 0 0 3px;color:var(--ink)}
+.phone input{border:0;flex:1;font:inherit;font-size:16px;padding:13px 14px;background:transparent;outline:0;min-width:0}
+.hint{font-size:12px;color:var(--muted);margin-top:6px;min-height:18px}
+.err{background:#fbefe9;border:1px solid #e9c2ae;color:#7a2e10;padding:12px 16px;border-radius:3px;margin:0 0 16px;display:none}
+.total{display:flex;align-items:center;justify-content:space-between;gap:16px;border-top:1px solid var(--line);padding-top:22px;flex-wrap:wrap}
+.total .amt{font-family:'Bebas Neue',Impact,sans-serif;font-size:34px;letter-spacing:1px;color:var(--ink)}
+.total small{display:block;font-size:12px;color:var(--muted)}
+.done{display:none;background:var(--green);color:var(--stone);padding:38px 36px;max-width:760px}
+.done h2{color:var(--stone);font-size:40px;letter-spacing:2px}
+.done .bib{font-family:'Bebas Neue',Impact,sans-serif;color:var(--gold);font-size:96px;line-height:1;letter-spacing:2px;margin:10px 0 6px}
+.done p{margin:0 0 10px}
+.search{max-width:760px}
+.search input{font-size:18px}
+.list{max-width:760px;margin-top:18px}
+.list a{display:flex;align-items:center;gap:18px;padding:14px 16px;border:1px solid var(--line);margin-bottom:-1px;text-decoration:none;background:#fff}
+.list a:hover{background:#f7f6f3}
+.list .b{font-family:'Bebas Neue',Impact,sans-serif;font-size:26px;color:var(--green);min-width:64px}
+.list .n{flex:1;font-weight:600}
+.list .n small{display:block;font-weight:400;color:var(--muted);font-size:13px}
+.list .d{font-family:'Bebas Neue',Impact,sans-serif;font-size:20px;letter-spacing:1px;color:var(--gold)}
+.tabs{display:flex;gap:10px;margin:0 0 20px;flex-wrap:wrap}
+table.res{width:100%;border-collapse:collapse;max-width:900px}
+table.res th{font-family:'Bebas Neue',Impact,sans-serif;font-weight:400;font-size:17px;letter-spacing:2px;text-align:left;color:var(--gold);background:var(--green);padding:10px 12px}
+table.res td{padding:11px 12px;border-bottom:1px solid var(--line);font-size:14px}
+table.res tr.rw{cursor:pointer}table.res tr.rw:hover td{background:#f7f6f3}
+table.res td.p{font-family:'Bebas Neue',Impact,sans-serif;font-size:22px;color:var(--ink);width:56px}
+table.res td.tm{font-family:'Bebas Neue',Impact,sans-serif;font-size:22px;letter-spacing:1px;text-align:right}
+.runner-hero{position:relative;min-height:420px;background:var(--green) center/cover;display:flex;align-items:flex-end;border-bottom:3px solid var(--gold)}
+.runner-hero:before{content:"";position:absolute;inset:0;background:linear-gradient(0deg,rgba(20,24,19,.85) 0%,rgba(20,24,19,.2) 60%)}
+.runner-hero .wrap{position:relative;width:100%;padding-bottom:34px}
+.runner-hero h1{color:var(--stone);font-size:clamp(40px,6vw,72px);letter-spacing:2px}
+.runner-hero .sub{color:var(--gold);font-family:'Bebas Neue',Impact,sans-serif;font-size:24px;letter-spacing:3px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line);max-width:900px}
+.stats div{padding:20px;border-left:1px solid var(--line)}.stats div:first-child{border-left:0}
+.stats small{display:block;font-size:12px;text-transform:uppercase;color:var(--muted)}
+.stats b{font-family:'Bebas Neue',Impact,sans-serif;font-weight:400;font-size:34px;color:var(--ink);letter-spacing:1px}
+.gal{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;max-width:900px}
+.gal button{border:0;padding:0;background:#ddd;cursor:pointer;aspect-ratio:1;overflow:hidden;position:relative}
+.gal img{width:100%;height:100%;object-fit:cover}
+.gal span{position:absolute;left:0;bottom:0;background:rgba(34,41,33,.85);color:var(--stone);font-size:11px;padding:3px 8px}
+.viewer{position:fixed;inset:0;background:rgba(10,12,10,.92);display:none;align-items:center;justify-content:center;z-index:50;padding:20px}
+.viewer img{max-height:88vh;max-width:96vw}
+.viewer .x{position:absolute;top:16px;right:18px}
+footer.foot{background:var(--green);color:var(--stone);padding:34px 0;font-size:13px}
+footer.foot .wrap{display:flex;justify-content:space-between;align-items:center;gap:20px;flex-wrap:wrap}
+footer.foot img{height:54px}
+footer.foot a{color:var(--gold)}
+.demo{background:var(--gold);color:var(--green);text-align:center;font-size:12px;padding:6px 10px;letter-spacing:.5px}
+@media(max-width:820px){
+ .nav{gap:16px}.nav a{font-size:16px}header.top .logo img{height:50px;margin-top:10px}
+ .strip .wrap{grid-template-columns:1fr}.strip .it{border-left:0;border-top:1px solid rgba(204,169,118,.5);justify-content:flex-start}.strip .it:first-child{border-top:0}
+ .cards,.dist,.row2{grid-template-columns:1fr}.facts{grid-template-columns:repeat(2,1fr)}
+ .stats{grid-template-columns:1fr 1fr}.stats div:nth-child(3){border-left:0}.gal{grid-template-columns:repeat(2,1fr)}
+ .hero{min-height:480px}.band{padding:50px 0}
+ table.res .hide{display:none}
+}
+@media(max-width:520px){.wrap{padding:0 18px}.nav{gap:12px}.nav a{font-size:15px}header.top .logo img{height:44px}}
+`;
+
+const ICON = {
+  map: '<svg viewBox="0 0 576 512"><path d="M408 120c0 54.6-73.1 151.9-105.2 192c-7.7 9.6-22 9.6-29.6 0C241.1 271.9 168 174.6 168 120C168 53.7 221.7 0 288 0s120 53.7 120 120zm8 80.4c3.5-6.9 6.7-13.8 9.6-20.6c.5-1.2 1-2.5 1.5-3.7l116-46.4C558.9 123.4 576 135 576 152V422.8c0 9.8-6 18.6-15.1 22.3L416 503V200.4zM137.6 138.3c2.4 14.1 7.2 28.3 12.8 41.5c2.9 6.8 6.1 13.7 9.6 20.6V451.8L32.9 502.7C17.1 509 0 497.4 0 480.4V209.6c0-9.8 6-18.6 15.1-22.3l122.6-49zM327.8 332c13.9-17.4 35.7-45.7 56.2-77V504.3L192 449.4V255c20.5 31.3 42.3 59.6 56.2 77c20.5 25.6 59.1 25.6 79.6 0zM288 152a40 40 0 1 0 0-80 40 40 0 1 0 0 80z"/></svg>',
+  peak: '<svg viewBox="0 0 576 512"><path d="M256 32c12.5 0 24.1 6.4 30.8 17L503.4 394.4c5.6 8.9 8.6 19.2 8.6 29.7c0 30.9-25 55.9-55.9 55.9H55.9C25 480 0 455 0 424.1c0-10.5 3-20.8 8.6-29.7L225.2 49c6.6-10.6 18.3-17 30.8-17zm65 192L256 120 193 224l15.8 18.4c6.1 7.1 17.1 7.1 23.2 0L256 214.8l24 27.6c6.1 7.1 17.1 7.1 23.2 0L321 224z"/></svg>',
+  cal: '<svg viewBox="0 0 448 512"><path d="M128 0c17.7 0 32 14.3 32 32V64H288V32c0-17.7 14.3-32 32-32s32 14.3 32 32V64h48c26.5 0 48 21.5 48 48v48H0V112C0 85.5 21.5 64 48 64H96V32c0-17.7 14.3-32 32-32zM0 192H448V464c0 26.5-21.5 48-48 48H48c-26.5 0-48-21.5-48-48V192zm64 80v32c0 8.8 7.2 16 16 16h32c8.8 0 16-7.2 16-16V272c0-8.8-7.2-16-16-16H80c-8.8 0-16 7.2-16 16zm128 0v32c0 8.8 7.2 16 16 16h32c8.8 0 16-7.2 16-16V272c0-8.8-7.2-16-16-16H208c-8.8 0-16 7.2-16 16zm144-16c-8.8 0-16 7.2-16 16v32c0 8.8 7.2 16 16 16h32c8.8 0 16-7.2 16-16V272c0-8.8-7.2-16-16-16H336zM64 400v32c0 8.8 7.2 16 16 16h32c8.8 0 16-7.2 16-16V400c0-8.8-7.2-16-16-16H80c-8.8 0-16 7.2-16 16zm144-16c-8.8 0-16 7.2-16 16v32c0 8.8 7.2 16 16 16h32c8.8 0 16-7.2 16-16V400c0-8.8-7.2-16-16-16H208zm112 16v32c0 8.8 7.2 16 16 16h32c8.8 0 16-7.2 16-16V400c0-8.8-7.2-16-16-16H336c-8.8 0-16 7.2-16 16z"/></svg>',
+};
+
+function pageShell(title, body, on, script) {
+  const nav = [['/', 'Sign up'], ['/lookup', 'Lookup'], ['/results', 'Results']]
+    .map(([h, t]) => `<a href="${h}" class="${on === h ? 'on' : ''}">${t}</a>`).join('');
+  return `<!doctype html><html lang="en-AU"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${esc(title)} · ${esc(EVENT.name)}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Poppins:wght@400;500;600&display=swap" rel="stylesheet">
+<style>${CSS}</style></head><body>
+<header class="top"><div class="wrap"><a class="logo" href="/"><img src="${IMG.logo}" alt="${esc(EVENT.name)}"></a><nav class="nav">${nav}</nav></div></header>
+${body}
+<footer class="foot"><div class="wrap"><img src="${IMG.logo}" alt=""><div>${esc(EVENT.name)} · ${EVENT.dateLong} · ${esc(EVENT.place)}<br>Registration, timing and photos by 364 Digital. Demonstration site — nothing is charged.</div></div></footer>
+${script ? '<script>' + script + '</script>' : ''}
+</body></html>`;
+}
+
+// ---- Sign up
+function pageSignUp() {
+  const card = (k) => {
+    const d = DISTANCES[k];
+    return `<div class="card"><div class="pic" style="background-image:url('${d.img}')"><span class="bebas">${d.label}</span></div><div class="in">
+<div class="tag">${esc(d.tag)}</div><div class="loc">${esc(d.startPlace)}</div><p style="margin:0">${esc(d.blurb)}</p>
+<div class="facts"><div><b>$${d.price}</b>Entry</div><div><b>${d.start}</b>Start</div><div><b>${d.cutoff}</b>Cut-off</div><div><b>${d.gain}</b>Climb</div></div></div></div>`;
+  };
+  const distBtn = (k) => {
+    const d = DISTANCES[k];
+    return `<button type="button" class="choice" data-dist="${k}"><span class="price">$${d.price}</span>${d.label}<small>${d.start} start · ${esc(d.startPlace)} · ${d.level}</small></button>`;
+  };
+  const ageBtns = AGE_GROUPS.map((a) => `<button type="button" class="choice" data-age="${a}">${a}</button>`).join('');
+  const gBtns = Object.keys(GENDERS).map((g) => `<button type="button" class="choice" data-gender="${g}">${GENDERS[g]}</button>`).join('');
+  const dial = COUNTRIES.map(([c, n]) => `<option value="${n}">${c} +${n}</option>`).join('');
+  const body = `
+<section class="hero" style="background-image:url('${IMG.hero}')"><div class="wrap">
+<h1>${esc(EVENT.name)} ${EVENT.year}</h1><div class="rule"></div>
+<p>Where the ocean meets the ridge.<br>Two courses. One unforgettable day.<br>A community adventure for every runner.</p>
+<div class="btns"><a class="btn btn-gold" href="#enter">Sign up</a><a class="btn btn-outline" href="/results">Race results</a></div>
+</div></section>
+<section class="strip"><div class="wrap">
+<div class="it">${ICON.map}<div><b>Two courses</b><span>6KM &amp; 19KM</span></div></div>
+<div class="it">${ICON.peak}<div><b>Coast to ridge</b><span>Ocean views. Ridge trails.<br>Pure Illawarra.</span></div></div>
+<div class="it">${ICON.cal}<div><b>${EVENT.dateShort.split(' ')[0]}</b><span>${EVENT.dateShort.split(' ').slice(1).join(' ')} ${EVENT.year}</span></div></div>
+</div></section>
+<section class="band"><div class="wrap">
+<h2 class="h-dark">Choose your adventure</h2><div class="rule"></div>
+<p class="lead">From a fast and scenic 6km to a rugged 19km adventure, there's a course for every runner. Both events finish together at Hopetoun Park, Bulli Tops. The event is capped because of the trail location.</p>
+<div class="cards">${card('6KM')}${card('19KM')}</div>
+</div></section>
+<section class="band alt"><div class="wrap">
+<h2 class="h-dark">Race day</h2><div class="rule"></div>
+<ul class="sched">
+<li><b>6:00am</b><span>19KM bib pickup opens at Stanwell Park Beach Reserve</span></li>
+<li><b>7:00am</b><span>19KM start</span></li>
+<li><b>9:00am</b><span>6KM bib pickup opens at Hopetoun Park</span></li>
+<li><b>10:00am</b><span>6KM start · finish village opens</span></li>
+<li><b>11:00am</b><span>Presentations</span></li>
+<li><b>12:00pm</b><span>Course cut-off for both distances</span></li>
+<li><b>1:00pm</b><span>Finish village closes</span></li>
+</ul>
+<p class="lead" style="margin-top:22px">Early bib pickup at Coast To Mountain on the Thursday and Friday before. Your entry includes your bib, timing chip and finisher medal. Prizes for 1st, 2nd and 3rd female and male in each distance.</p>
+</div></section>
+<section class="band" id="enter"><div class="wrap">
+<h2 class="h-dark">Sign up</h2><div class="rule"></div>
+<div class="form" id="form">
+<div class="err" id="err"></div>
+<div class="step"><h3>1. Your distance</h3><div class="dist">${DIST_ORDER.map(distBtn).join('')}</div>
+<div class="hint" id="gear"></div></div>
+<div class="step"><h3>2. Who is running</h3>
+<div class="row2"><div><label class="f" for="fn">First name</label><input class="t" id="fn" autocomplete="given-name"></div>
+<div><label class="f" for="ln">Last name</label><input class="t" id="ln" autocomplete="family-name"></div></div></div>
+<div class="step"><h3>3. Gender</h3><div class="choices">${gBtns}</div></div>
+<div class="step"><h3>4. Age group</h3><div class="choices">${ageBtns}</div></div>
+<div class="step"><h3>5. Contact</h3>
+<label class="f" for="ph">Mobile</label><div class="phone"><select id="dial" aria-label="Country code">${dial}</select><input id="ph" inputmode="tel" autocomplete="tel-national" placeholder="0412 345 678"></div>
+<div class="hint" id="phint"></div>
+<label class="f" for="em" style="margin-top:14px">Email</label><input class="t" id="em" type="email" autocomplete="email">
+<div class="hint">Your confirmation and race number are sent here.</div></div>
+<div class="total"><div><div class="amt" id="amt">$0</div><small>Demonstration: no payment is taken.</small></div>
+<button class="btn btn-gold" id="go" type="button">Sign up</button></div>
+</div>
+<div class="done" id="done"></div>
+</div></section>`;
+  const script = `
+var GEAR=${JSON.stringify(Object.fromEntries(Object.entries(DISTANCES).map(([k, d]) => [k, { price: d.price, gear: d.gear, start: d.start, place: d.startPlace }])))};
+var S={distance:null,gender:null,age:null};
+function $(i){return document.getElementById(i);}
+function pick(attr,key){document.querySelectorAll('['+attr+']').forEach(function(b){b.addEventListener('click',function(){
+ document.querySelectorAll('['+attr+']').forEach(function(x){x.classList.remove('on');});b.classList.add('on');S[key]=b.getAttribute(attr);
+ if(key==='distance'){var g=GEAR[S.distance];$('amt').textContent='$'+g.price;$('gear').textContent='Mandatory gear: '+g.gear.join(', ')+'.';}
+});});}
+pick('data-dist','distance');pick('data-gender','gender');pick('data-age','age');
+function e164(dial,raw){var s=String(raw||'').trim();if(!s)return'';if(s.charAt(0)==='+'){var d0=s.replace(/\\D/g,'');return d0.length>=7?'+'+d0:'';}
+ var d=s.replace(/\\D/g,'');if(d.indexOf('00')===0){d=d.slice(2);return d.length>=7?'+'+d:'';}
+ if(d.charAt(0)==='0')d=d.slice(1);else if(dial&&d.indexOf(dial)===0&&d.length-dial.length>=7)d=d.slice(dial.length);
+ if(d.length<6)return'';return'+'+dial+d;}
+function ph(){var v=e164($('dial').value,$('ph').value);$('phint').textContent=v?'We will save this as '+v:'';}
+$('ph').addEventListener('input',ph);$('dial').addEventListener('change',ph);
+$('go').addEventListener('click',function(){
+ var b=$('go');$('err').style.display='none';b.disabled=true;b.textContent='Signing up…';
+ fetch('/api/enter',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({distance:S.distance,gender:S.gender,age:S.age,fname:$('fn').value,lname:$('ln').value,dial:$('dial').value,phone:$('ph').value,email:$('em').value})})
+ .then(function(r){return r.json();}).then(function(j){
+  if(!j.ok){$('err').textContent=j.error||'Something went wrong.';$('err').style.display='block';b.disabled=false;b.textContent='Sign up';return;}
+  var g=GEAR[j.distance];
+  $('form').style.display='none';var d=$('done');d.style.display='block';
+  d.innerHTML='<h2>You\\'re in, '+esc(j.fname)+'</h2><div class="rule"></div><p class="bebas" style="color:var(--gold);letter-spacing:3px;font-size:20px;margin:0">Race number</p><div class="bib">'+j.bib+'</div>'+
+  '<p>'+j.distance+' · ${EVENT.dateLong} · '+g.start+' start, '+esc(g.place)+'</p>'+
+  '<p>'+(j.emailed?'Your confirmation is on its way to <strong>'+esc(j.email)+'</strong>.':esc(j.emailNote||'No email was sent.'))+'</p>'+
+  '<div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:22px"><a class="btn btn-gold" href="/lookup?q='+j.bib+'">Find my entry</a><a class="btn btn-outline" href="/">Sign up someone else</a></div>';
+  d.scrollIntoView({behavior:'smooth',block:'start'});
+ }).catch(function(){$('err').textContent='Could not reach the server. Try again.';$('err').style.display='block';b.disabled=false;b.textContent='Sign up';});
+});
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+`;
+  return pageShell('Sign up', body, '/', script);
+}
+
+// ---- Lookup
+function pageLookup() {
+  const body = `<section class="band"><div class="wrap">
+<h1 class="h-dark">Find an entry</h1><div class="rule"></div>
+<div class="search"><input class="t" id="q" placeholder="Type a name or race number" autocomplete="off" autofocus></div>
+<div class="hint" id="cnt"></div>
+<div class="list" id="list"></div>
+</div></section>`;
+  const script = `
+var q=document.getElementById('q'),list=document.getElementById('list'),cnt=document.getElementById('cnt'),seq=0;
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function go(){var v=q.value.trim(),my=++seq;history.replaceState(null,'',v?'/lookup?q='+encodeURIComponent(v):'/lookup');
+ if(!v){list.innerHTML='';cnt.textContent='';return;}
+ fetch('/api/lookup?q='+encodeURIComponent(v)).then(function(r){return r.json();}).then(function(j){if(my!==seq)return;
+  cnt.textContent=j.rows.length?(j.rows.length+(j.rows.length===40?'+':'')+' found'):'Nobody found';
+  list.innerHTML=j.rows.map(function(r){return '<a href="/results/'+r.bib+'"><span class="b">'+r.bib+'</span><span class="n">'+esc(r.name)+'<small>'+esc([r.gender,r.age].filter(Boolean).join(' · '))+(r.result?' · result in':'')+'</small></span><span class="d">'+r.distance+'</span></a>';}).join('');});}
+q.addEventListener('input',go);
+var pre=new URLSearchParams(location.search).get('q');if(pre){q.value=pre;go();}
+`;
+  return pageShell('Lookup', body, '/lookup', script);
+}
+
+// ---- Results
+function pageResults() {
+  const tabs = DIST_ORDER.map((d, i) => `<button type="button" class="choice${i === 0 ? ' on' : ''}" data-tab="${d}">${d}</button>`).join('');
+  const body = `<section class="band"><div class="wrap">
+<h1 class="h-dark">Results</h1><div class="rule"></div>
+<div class="tabs">${tabs}<input class="t" id="f" placeholder="Filter by name" style="max-width:260px;margin-left:auto"></div>
+<div id="out"><p>Loading…</p></div>
+</div></section>`;
+  const script = `
+var D=null,T='${DIST_ORDER[0]}';
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function draw(){if(!D)return;var f=document.getElementById('f').value.trim().toLowerCase(),d=D.distances[T];
+ var rows=d.finishers.filter(function(r){return !f||r.name.toLowerCase().indexOf(f)>=0||String(r.bib)===f;});
+ var h='<table class="res"><thead><tr><th>Place</th><th>Name</th><th class="hide">Bib</th><th class="hide">Gender</th><th class="hide">Age</th><th style="text-align:right">Time</th></tr></thead><tbody>'+
+ rows.map(function(r){return '<tr class="rw" data-bib="'+r.bib+'"><td class="p">'+r.place+'</td><td><strong>'+esc(r.name)+'</strong></td><td class="hide">'+r.bib+'</td><td class="hide">'+(r.gender==='M'?'Male':r.gender==='F'?'Female':'X')+' '+r.gPlace+'</td><td class="hide">'+esc(r.age||'')+'</td><td class="tm">'+r.time+'</td></tr>';}).join('')+'</tbody></table>';
+ var dn=d.dnf.filter(function(r){return !f||r.name.toLowerCase().indexOf(f)>=0;});
+ if(dn.length)h+='<p class="bebas" style="font-size:20px;letter-spacing:2px;margin:28px 0 6px">Did not finish</p><p>'+dn.map(function(r){return '<a href="/results/'+r.bib+'">'+esc(r.name)+'</a>';}).join(' · ')+'</p>';
+ document.getElementById('out').innerHTML=rows.length||dn.length?h:'<p>Nobody matches.</p>';}
+document.querySelectorAll('[data-tab]').forEach(function(b){b.addEventListener('click',function(){document.querySelectorAll('[data-tab]').forEach(function(x){x.classList.remove('on');});b.classList.add('on');T=b.dataset.tab;draw();});});
+document.getElementById('f').addEventListener('input',draw);
+document.getElementById('out').addEventListener('click',function(e){var tr=e.target.closest('tr[data-bib]');if(tr)location.href='/results/'+tr.dataset.bib;});
+fetch('/api/results').then(function(r){return r.json();}).then(function(j){D=j;draw();});
+`;
+  return pageShell('Results', body, '/results', script);
+}
+
+// ---- One runner
+function pageRunner(bib) {
+  const body = `<section class="runner-hero" id="hero"><div class="wrap"><div class="sub" id="sub">Race number ${esc(bib)}</div><h1 id="nm">Loading…</h1></div></section>
+<section class="band"><div class="wrap">
+<div class="stats" id="stats"></div>
+<h2 class="h-dark" style="margin-top:46px" id="ph-h">Photos</h2><div class="rule"></div>
+<div class="gal" id="gal"></div>
+<p style="margin-top:34px"><a class="btn btn-line" href="/results">All results &rarr;</a></p>
+</div></section>
+<div class="viewer" id="vw"><button class="btn btn-gold x" id="vx" type="button">Close</button><img id="vi" alt=""></div>`;
+  const script = `
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+fetch('/api/runner/${esc(bib)}').then(function(r){return r.json();}).then(function(j){
+ if(!j.ok){document.getElementById('nm').textContent=j.error;return;}
+ document.getElementById('nm').textContent=j.name;
+ document.getElementById('sub').textContent=j.distance+' · Race number '+j.bib;
+ if(j.hero)document.getElementById('hero').style.backgroundImage="url('"+j.hero+"')";
+ var st=j.status==='FIN'?[['Time',j.time],['Overall',j.place+' of '+j.of],[j.gender,j.gPlace+' of '+j.gOf],[j.age||'Age group',j.agPlace?('#'+j.agPlace):'']]
+  :j.status==='DNF'?[['Result','DNF'],['Distance',j.distance],['Gender',j.gender],['Age group',j.age]]
+  :j.status==='ENTERED'||j.status==='DNS'?[['Status','Entered'],['Distance',j.distance],['Gender',j.gender],['Age group',j.age]]
+  :[['Result',j.status],['Distance',j.distance],['Gender',j.gender],['Age group',j.age]];
+ document.getElementById('stats').innerHTML=st.map(function(s){return '<div><small>'+esc(s[0])+'</small><b>'+esc(s[1]||'–')+'</b></div>';}).join('');
+ var g=document.getElementById('gal');
+ if(!j.photos.length){document.getElementById('ph-h').style.display='none';g.innerHTML='<p>No photos for this runner.</p>';return;}
+ g.innerHTML=j.photos.map(function(p){return '<button type="button" data-src="'+p.src+'"><img loading="lazy" src="'+p.src+'" alt="'+esc(j.name)+'"><span>'+esc(p.point)+'</span></button>';}).join('');
+ g.addEventListener('click',function(e){var b=e.target.closest('[data-src]');if(!b)return;document.getElementById('vi').src=b.dataset.src;document.getElementById('vw').style.display='flex';});
+});
+document.getElementById('vx').addEventListener('click',function(){document.getElementById('vw').style.display='none';});
+document.getElementById('vw').addEventListener('click',function(e){if(e.target.id==='vw')this.style.display='none';});
+`;
+  return pageShell('Results', body, '/results', script);
+}
