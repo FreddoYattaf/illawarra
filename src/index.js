@@ -41,9 +41,12 @@
  * BUILD stamp below is reported by /api/health. Bump it on every change.
  */
 
-const BUILD = '017-1.0';
+const BUILD = '017-1.1';
 /*
  * CHANGELOG (newest first, old entries never edited)
+ *   017-1.1  2 Dec 2026  Hero is their trail-runners photo (TrailCrew-02); logo larger,
+ *                        hanging below the bar as on their site; Race 1 camera
+ *                        labels ("5 km") taken off the photos.
  *   017-1.0  2 Dec 2026  First build: sign up, lookup, results with photos,
  *                        Race 1 copied in, confirmation email.
  */
@@ -63,7 +66,7 @@ const EVENT = {
 const ASSET = 'https://illawarraescarpmenttraverse.au/wp-content/uploads/';
 const IMG = {
   logo: ASSET + '2026/05/logo-1.webp',
-  hero: ASSET + '2026/06/TrailCrew-01.webp',
+  hero: ASSET + '2026/06/TrailCrew-02.png',
   c6: ASSET + '2026/06/5-1024x768.webp',
   c19: ASSET + '2026/06/6-1024x768.webp',
 };
@@ -386,7 +389,7 @@ h1,h2,h3{margin:0;line-height:1.05}
 .rule{width:66px;height:3px;background:var(--gold);margin:18px 0 22px}
 header.top{background:var(--green);position:sticky;top:0;z-index:20}
 header.top .wrap{display:flex;align-items:center;justify-content:space-between;height:74px}
-header.top .logo img{height:62px;margin-top:14px}
+header.top .logo img{height:92px;margin-top:22px;position:relative;z-index:2}
 .nav{display:flex;gap:30px}
 .nav a{color:var(--gold);text-decoration:none;font-size:18px;letter-spacing:1px;padding:6px 0;border-bottom:2px solid transparent}
 .nav a.on,.nav a:hover{border-bottom-color:var(--gold)}
@@ -490,14 +493,14 @@ footer.foot img{height:54px}
 footer.foot a{color:var(--gold)}
 .demo{background:var(--gold);color:var(--green);text-align:center;font-size:12px;padding:6px 10px;letter-spacing:.5px}
 @media(max-width:820px){
- .nav{gap:16px}.nav a{font-size:16px}header.top .logo img{height:50px;margin-top:10px}
+ .nav{gap:16px}.nav a{font-size:16px}header.top .logo img{height:66px;margin-top:14px}
  .strip .wrap{grid-template-columns:1fr}.strip .it{border-left:0;border-top:1px solid rgba(204,169,118,.5);justify-content:flex-start}.strip .it:first-child{border-top:0}
  .cards,.dist,.row2{grid-template-columns:1fr}.facts{grid-template-columns:repeat(2,1fr)}
  .stats{grid-template-columns:1fr 1fr}.stats div:nth-child(3){border-left:0}.gal{grid-template-columns:repeat(2,1fr)}
  .hero{min-height:480px}.band{padding:50px 0}
  table.res .hide{display:none}
 }
-@media(max-width:520px){.wrap{padding:0 18px}.nav{gap:12px}.nav a{font-size:15px}header.top .logo img{height:44px}}
+@media(max-width:520px){.wrap{padding:0 18px}.nav{gap:12px}.nav a{font-size:15px}header.top .logo img{height:56px;margin-top:12px}}
 `;
 
 const ICON = {
@@ -692,7 +695,7 @@ fetch('/api/runner/${esc(bib)}').then(function(r){return r.json();}).then(functi
  document.getElementById('stats').innerHTML=st.map(function(s){return '<div><small>'+esc(s[0])+'</small><b>'+esc(s[1]||'–')+'</b></div>';}).join('');
  var g=document.getElementById('gal');
  if(!j.photos.length){document.getElementById('ph-h').style.display='none';g.innerHTML='<p>No photos for this runner.</p>';return;}
- g.innerHTML=j.photos.map(function(p){return '<button type="button" data-src="'+p.src+'"><img loading="lazy" src="'+p.src+'" alt="'+esc(j.name)+'"><span>'+esc(p.point)+'</span></button>';}).join('');
+ g.innerHTML=j.photos.map(function(p){return '<button type="button" data-src="'+p.src+'"><img loading="lazy" src="'+p.src+'" alt="'+esc(j.name)+'"></button>';}).join('');
  g.addEventListener('click',function(e){var b=e.target.closest('[data-src]');if(!b)return;document.getElementById('vi').src=b.dataset.src;document.getElementById('vw').style.display='flex';});
 });
 document.getElementById('vx').addEventListener('click',function(){document.getElementById('vw').style.display='none';});
