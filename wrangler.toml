@@ -1,40 +1,51 @@
 # Illawarra Escarpment Traverse demo (illawarra.364.digital) — build 017.
-# Cloudflare Worker config for GitHub auto-deploy.
+# From 017-2.0 the Worker is the RUN21SYD (009) file forked, so the dashboard
+# is RUN21SYD's. Cloudflare Worker config for GitHub auto-deploy.
 #
 # keep_vars = true leaves every dashboard Variable and Secret alone on deploy
-# (RESEND_API_KEY). Secrets are never in git.
+# (DASH_PASSWORD, RESEND_API_KEY). Secrets are never in git.
 
 name = "illawarra"
 main = "src/index.js"
-compatibility_date = "2026-11-01"
+compatibility_date = "2026-08-03"   # RUN21SYD's
 keep_vars = true
+
+# The page and dashboard scripts are sent to the browser with .toString().
+# Bundling would wrap them in __name(), which browsers don't have, and every
+# button stops working. Both lines stop that (see "00 GitHub deploy gotcha").
+no_bundle = true
+keep_names = false
 
 routes = [
   { pattern = "illawarra.364.digital", custom_domain = true }
 ]
 
-# D1 — this demo's own database: entries (Race 1 copied in + demo entries) and results.
+# D1 — this demo's own database, on RUN21SYD's tables (orders, entries, starts,
+# race_config, promo_codes, changelog, settings, ledger, camp_*) plus results
+# and meta. Distances are '19' and '6'.
 [[d1_databases]]
 binding = "DB"
 database_name = "illawarra-demo"
 database_id = "68a21c87-5aa7-4c62-a262-0feb90965947"
 
-# D1 — RUN21SYD Race 1 timing (My Lappy). READ ONLY: copied from once, on the
-# first request, and never written to.
+# KV — pricing (the dashboard's Pricing screen saves here).
+[[kv_namespaces]]
+binding = "KV"
+id = "083f97f9d4374d79a64096f2fae38b4b"
+
+# D1 — RUN21SYD registrations. READ ONLY: Race 1 copied in once.
+[[d1_databases]]
+binding = "REG_DB"
+database_name = "run21syd"
+database_id = "ff5a09ea-d863-4a37-be8b-d283ca5cc852"
+
+# D1 — RUN21SYD Race 1 timing (My Lappy). READ ONLY: results and photo picks, once.
 [[d1_databases]]
 binding = "TIMING_DB"
 database_name = "run21syd-timing-2026"
 database_id = "f9dfb8be-6ab3-4e27-93ab-eb4e70376eab"
 
-# Service binding to the Race 1 timing Worker — photos come through its public
-# photo route, which checks the bib is on the photo.
+# Service binding to the Race 1 timing Worker — photos through its public route.
 [[services]]
 binding = "TIMING"
 service = "run21syd-timing-2026"
-
-# D1 — RUN21SYD registrations. READ ONLY: used once to give the Race 1 rows
-# their real order dates for the dashboard's sales figures.
-[[d1_databases]]
-binding = "REG_DB"
-database_name = "run21syd"
-database_id = "ff5a09ea-d863-4a37-be8b-d283ca5cc852"
