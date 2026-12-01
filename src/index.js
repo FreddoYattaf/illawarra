@@ -41,9 +41,12 @@
  * BUILD stamp below is reported by /api/health. Bump it on every change.
  */
 
-const BUILD = '017-1.1';
+const BUILD = '017-1.2';
 /*
  * CHANGELOG (newest first, old entries never edited)
+ *   017-1.2  2 Dec 2026  Lookup redesigned: photo banner with the search box on it,
+ *                        and each result card carries the runner's own Race 1
+ *                        photo (results.thumb), race number, distance and time.
  *   017-1.1  2 Dec 2026  Hero is their trail-runners photo (TrailCrew-02); logo larger,
  *                        hanging below the bar as on their site; Race 1 camera
  *                        labels ("5 km") taken off the photos.
@@ -158,8 +161,12 @@ async function ensureReady(env) {
       bib INTEGER PRIMARY KEY, time_ms INTEGER, status TEXT NOT NULL, from_race TEXT)`),
     env.DB.prepare('CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)'),
   ]);
+  const cols = (await env.DB.prepare('PRAGMA table_info(results)').all()).results || [];
+  if (!cols.some((c) => c.name === 'thumb')) await env.DB.prepare('ALTER TABLE results ADD COLUMN thumb TEXT').run();
   const seeded = await env.DB.prepare("SELECT v FROM meta WHERE k = 'seeded_at'").first();
   if (!seeded) await seedFromRace1(env);
+  const thumbs = await env.DB.prepare("SELECT v FROM meta WHERE k = 'thumbs_at'").first();
+  if (!thumbs) await fillThumbs(env);
   READY = true;
 }
 
@@ -188,6 +195,24 @@ async function seedFromRace1(env) {
   }
   for (let i = 0; i < stmts.length; i += 80) await env.DB.batch(stmts.slice(i, i + 80));
   await env.DB.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('seeded_at', ?)").bind(String(now)).run();
+}
+
+// 1.2: one photo per Race 1 runner for the lookup cards — their chosen hero
+// photo if they picked one, otherwise the last photo they were seen in.
+async function fillThumbs(env) {
+  if (!env.TIMING_DB) return;
+  const rows = (await env.TIMING_DB.prepare(
+    `SELECT e.bib, COALESCE(e.hero_frame, x.frame_id) AS frame FROM tm_entries e LEFT JOIN (
+       SELECT bib, frame_id FROM (
+         SELECT r.bib, r.frame_id, ROW_NUMBER() OVER (PARTITION BY r.bib ORDER BY r.taken_ms DESC) AS rn
+         FROM tm_reads r JOIN tm_frames f ON f.id = r.frame_id
+         WHERE f.r2_key IS NOT NULL AND COALESCE(r.ignored, 0) = 0 AND r.orphan IS NULL
+       ) WHERE rn = 1
+     ) x ON x.bib = e.bib WHERE COALESCE(e.dq, 0) = 0`
+  ).all()).results || [];
+  const stmts = rows.filter((r) => r.frame).map((r) => env.DB.prepare('UPDATE results SET thumb = ? WHERE bib = ?').bind(r.frame, parseInt(r.bib, 10)));
+  for (let i = 0; i < stmts.length; i += 80) await env.DB.batch(stmts.slice(i, i + 80));
+  await env.DB.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('thumbs_at', ?)").bind(String(Date.now())).run();
 }
 
 function tidyName(s) {
@@ -296,9 +321,13 @@ async function apiLookup(env, q) {
   if (!q) return { rows: [] };
   const like = '%' + q + '%';
   const rows = (await env.DB.prepare(
-    "SELECT e.bib, e.fname, e.lname, e.distance, e.gender, e.age_group, r.status FROM entries e LEFT JOIN results r ON r.bib = e.bib WHERE LOWER(e.fname || ' ' || e.lname) LIKE ? OR LOWER(e.lname) LIKE ? OR CAST(e.bib AS TEXT) = ? ORDER BY e.lname, e.fname LIMIT 40"
+    "SELECT e.bib, e.fname, e.lname, e.distance, e.gender, e.age_group, r.status, r.time_ms, r.thumb FROM entries e LEFT JOIN results r ON r.bib = e.bib WHERE LOWER(e.fname || ' ' || e.lname) LIKE ? OR LOWER(e.lname) LIKE ? OR CAST(e.bib AS TEXT) = ? ORDER BY e.lname, e.fname LIMIT 40"
   ).bind(like, like, q).all()).results || [];
-  return { rows: rows.map((r) => ({ bib: r.bib, name: r.fname + ' ' + r.lname, distance: r.distance, gender: GENDERS[r.gender] || '', age: r.age_group || '', result: r.status === 'FIN' })) };
+  return { rows: rows.map((r) => ({
+    bib: r.bib, name: r.fname + ' ' + r.lname, distance: r.distance, gender: GENDERS[r.gender] || '', age: r.age_group || '',
+    status: r.status || 'ENTERED', time: r.status === 'FIN' ? fmtTime(r.time_ms) : '',
+    photo: r.thumb ? '/photo/' + r.bib + '/' + r.thumb : '',
+  })) };
 }
 
 async function rankedResults(env) {
@@ -492,6 +521,35 @@ footer.foot .wrap{display:flex;justify-content:space-between;align-items:center;
 footer.foot img{height:54px}
 footer.foot a{color:var(--gold)}
 .demo{background:var(--gold);color:var(--green);text-align:center;font-size:12px;padding:6px 10px;letter-spacing:.5px}
+
+.lk-hero{position:relative;background:var(--green) center 40%/cover no-repeat;border-bottom:3px solid var(--gold);padding:90px 0 70px}
+.lk-hero:before{content:"";position:absolute;inset:0;background:linear-gradient(90deg,rgba(20,24,19,.85) 0%,rgba(20,24,19,.55) 60%,rgba(20,24,19,.35) 100%)}
+.lk-hero .wrap{position:relative}
+.lk-hero h1{color:var(--stone);font-size:clamp(44px,6vw,72px);letter-spacing:2px}
+.lk-hero p{color:var(--stone);font-size:17px;font-weight:500;margin:0 0 22px}
+.lk-box{display:flex;align-items:center;gap:14px;background:#fff;border-radius:3px;max-width:680px;padding:0 18px;border:2px solid var(--gold)}
+.lk-box svg{width:22px;height:22px;fill:var(--gold);flex:none}
+.lk-box input{flex:1;border:0;outline:0;font:inherit;font-size:20px;padding:18px 0;background:transparent;color:var(--ink);min-width:0}
+.lk-cnt{font-family:'Bebas Neue',Impact,sans-serif;font-size:22px;letter-spacing:2px;color:var(--ink);margin:0 0 16px;min-height:26px}
+.lk-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:20px}
+.lk-card{display:flex;flex-direction:column;border:1px solid var(--line);background:#fff;text-decoration:none;transition:transform .15s,box-shadow .15s}
+.lk-card:hover{transform:translateY(-3px);box-shadow:0 12px 28px rgba(34,41,33,.14)}
+.lk-pic{aspect-ratio:4/3;background:#ddd center/cover no-repeat;border-bottom:3px solid var(--gold)}
+.lk-pic.none{background:var(--green);display:flex;align-items:center;justify-content:center}
+.lk-pic.none span{font-family:'Bebas Neue',Impact,sans-serif;color:var(--gold);font-size:64px;letter-spacing:2px}
+.lk-body{padding:16px 18px 18px;display:flex;flex-direction:column;flex:1}
+.lk-top{display:flex;justify-content:space-between;align-items:center}
+.lk-bib{font-family:'Bebas Neue',Impact,sans-serif;font-size:26px;color:var(--green);letter-spacing:1px}
+.lk-dist{font-family:'Bebas Neue',Impact,sans-serif;font-size:16px;letter-spacing:2px;background:var(--green);color:var(--gold);padding:3px 10px;border-radius:3px}
+.lk-name{font-weight:600;font-size:17px;color:var(--ink);margin-top:4px;line-height:1.3}
+.lk-meta{font-size:13px;color:var(--muted)}
+.lk-time{font-family:'Bebas Neue',Impact,sans-serif;font-size:30px;letter-spacing:1px;color:var(--ink);margin-top:10px}
+.lk-time.dim{color:var(--muted);font-size:22px}
+.lk-go{margin-top:auto;padding-top:10px;font-family:'Bebas Neue',Impact,sans-serif;font-size:17px;letter-spacing:1px;color:var(--gold)}
+.lk-empty{border:1px dashed #cfcac0;padding:28px;max-width:680px}
+.lk-empty b{display:block;font-family:'Bebas Neue',Impact,sans-serif;font-weight:400;font-size:24px;letter-spacing:2px;color:var(--ink)}
+.lk-empty a{color:var(--green);font-weight:600}
+@media(max-width:820px){.lk-hero{padding:60px 0 48px}.lk-box input{font-size:17px}}
 @media(max-width:820px){
  .nav{gap:16px}.nav a{font-size:16px}header.top .logo img{height:66px;margin-top:14px}
  .strip .wrap{grid-template-columns:1fr}.strip .it{border-left:0;border-top:1px solid rgba(204,169,118,.5);justify-content:flex-start}.strip .it:first-child{border-top:0}
@@ -623,23 +681,35 @@ function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){retur
   return pageShell('Sign up', body, '/', script);
 }
 
-// ---- Lookup
+// ---- Lookup (1.2: photo banner, photo cards)
 function pageLookup() {
-  const body = `<section class="band"><div class="wrap">
-<h1 class="h-dark">Find an entry</h1><div class="rule"></div>
-<div class="search"><input class="t" id="q" placeholder="Type a name or race number" autocomplete="off" autofocus></div>
-<div class="hint" id="cnt"></div>
-<div class="list" id="list"></div>
+  const body = `<section class="lk-hero" style="background-image:url('${IMG.c19}')"><div class="wrap">
+<h1>Find an entry</h1><div class="rule"></div>
+<p>Search by name or race number. Results appear as you type.</p>
+<div class="lk-box"><svg viewBox="0 0 512 512" aria-hidden="true"><path d="M416 208c0 45.9-14.9 88.3-40 122.7L502.6 457.4c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L330.7 376c-34.4 25.2-76.8 40-122.7 40C93.1 416 0 322.9 0 208S93.1 0 208 0S416 93.1 416 208zM208 352a144 144 0 1 0 0-288 144 144 0 1 0 0 288z"/></svg>
+<input id="q" placeholder="Type a name or race number" autocomplete="off" autofocus></div>
+</div></section>
+<section class="band" style="padding-top:44px"><div class="wrap">
+<div class="lk-cnt" id="cnt"></div>
+<div class="lk-grid" id="list"></div>
+<div class="lk-empty" id="empty"><b>Start typing</b><span>Try a first name like <a href="#" data-try="Lucy">Lucy</a> or <a href="#" data-try="Sam">Sam</a>, or a race number like <a href="#" data-try="1081">1081</a>.</span></div>
 </div></section>`;
   const script = `
-var q=document.getElementById('q'),list=document.getElementById('list'),cnt=document.getElementById('cnt'),seq=0;
+var q=document.getElementById('q'),list=document.getElementById('list'),cnt=document.getElementById('cnt'),empty=document.getElementById('empty'),seq=0;
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function card(r){
+ var pic=r.photo?'<div class="lk-pic" style="background-image:url(\\''+r.photo+'\\')"></div>':'<div class="lk-pic none"><span>'+r.bib+'</span></div>';
+ var res=r.status==='FIN'?'<div class="lk-time">'+r.time+'</div>':r.status==='DNF'?'<div class="lk-time dim">DNF</div>':'<div class="lk-time dim">Entered</div>';
+ return '<a class="lk-card" href="/results/'+r.bib+'">'+pic+'<div class="lk-body"><div class="lk-top"><span class="lk-bib">'+r.bib+'</span><span class="lk-dist">'+r.distance+'</span></div>'+
+  '<div class="lk-name">'+esc(r.name)+'</div><div class="lk-meta">'+esc([r.gender,r.age].filter(Boolean).join(' · '))+'</div>'+res+'<div class="lk-go">View &rarr;</div></div></a>';}
 function go(){var v=q.value.trim(),my=++seq;history.replaceState(null,'',v?'/lookup?q='+encodeURIComponent(v):'/lookup');
- if(!v){list.innerHTML='';cnt.textContent='';return;}
+ if(!v){list.innerHTML='';cnt.textContent='';empty.style.display='block';return;}
+ empty.style.display='none';
  fetch('/api/lookup?q='+encodeURIComponent(v)).then(function(r){return r.json();}).then(function(j){if(my!==seq)return;
-  cnt.textContent=j.rows.length?(j.rows.length+(j.rows.length===40?'+':'')+' found'):'Nobody found';
-  list.innerHTML=j.rows.map(function(r){return '<a href="/results/'+r.bib+'"><span class="b">'+r.bib+'</span><span class="n">'+esc(r.name)+'<small>'+esc([r.gender,r.age].filter(Boolean).join(' · '))+(r.result?' · result in':'')+'</small></span><span class="d">'+r.distance+'</span></a>';}).join('');});}
+  cnt.textContent=j.rows.length?(j.rows.length+(j.rows.length===40?'+':'')+(j.rows.length===1?' entry':' entries')+' found'):'Nobody found for “'+v+'”';
+  list.innerHTML=j.rows.map(card).join('');});}
 q.addEventListener('input',go);
+document.querySelectorAll('[data-try]').forEach(function(a){a.addEventListener('click',function(e){e.preventDefault();q.value=a.dataset.try;go();q.focus();});});
 var pre=new URLSearchParams(location.search).get('q');if(pre){q.value=pre;go();}
 `;
   return pageShell('Lookup', body, '/lookup', script);
