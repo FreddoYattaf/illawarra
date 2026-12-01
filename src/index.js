@@ -2,122 +2,5804 @@
  * ILLAWARRA ESCARPMENT TRAVERSE — 364 demonstration Worker
  * Build 017 · ILLA · 2027 · DEMO · illawarra.364.digital
  * ---------------------------------------------------------------------------
- * A sandbox for a meeting (Friday 4 December 2026, 9am Sydney time).
- * Nothing is sold: there is no checkout and no card.
+ * FROM 017-2.0 THIS FILE IS THE RUN21SYD (009) WORKER, forked, so the demo has
+ * RUN21SYD's full dashboard. Its config below is this event's: one race (R1,
+ * Saturday 30 October 2027), distances 19 and 6, one wave each, prices from
+ * KV (6KM $50, 19KM $100), TEST_PAYMENTS true — nothing is ever charged and
+ * Shopify is never called. The demo's public pages, Race 1 copy and email are
+ * the section at the bottom of the file ("017 · ILLAWARRA"), which also holds
+ * the front door: it answers its own routes and hands the rest — the dashboard
+ * above all — to RUN21SYD's router (RUN21_BASE).
  *
- * LINEAGE
- *   Copied from build 009 RUN21SYD (Worker `run21sydney`): the same entry
- *   questions (distance, name, gender, age group, phone in international
- *   form, email), the same D1-first storage, the same bib-on-entry rule and the
- *   same public lookup. Shopify, passes, the race picker, entry protection,
- *   waves and Manage my registration are not carried over. The look is the
- *   Traverse's own website (dark green, gold, stone; Bebas Neue and Poppins;
- *   square-cornered buttons), not Run 21's.
+ * The RUN21SYD comments below are kept as they were; where they talk about
+ * Shopify, the receiver Sheet or Run 21's races they describe the parent build.
  *
- * PAGES
- *   /            Sign up — the event in their style, then the entry form.
- *   /lookup      Find an entry. Live: results drop in with each letter typed.
- *   /results     Results by distance. Tap a runner for their page and photos.
- *   /results/<bib>  One runner: time, placings, photos (hero first).
- *
- * EXAMPLE DATA — RUN21SYD RACE 1 (15 November 2026)
- *   On the first request this Worker copies Race 1 from the My Lappy timing
- *   database (binding TIMING_DB -> run21syd-timing-2026, read only) into its
- *   own D1 (binding DB -> illawarra-demo):
- *     21 KM -> 19KM · 10 KM and 5 KM -> 6KM
- *     Surnames replaced (scrambled). No emails, no phone numbers.
- *     Bibs kept, so each runner's photos still match.
- *   The timing database is only ever read. Entrant data never goes in git.
- *   Photos come from the Race 1 timing Worker through the service binding
- *   TIMING -> run21syd-timing-2026 (its public photo route checks the bib is on
- *   the photo), so this Worker needs no photo storage of its own.
- *
- * NEW ENTRIES
- *   Saved straight away with the next bib after the last one (Race 1 ended at
- *   1157, so the first demo entry is 1158). The confirmation email goes from
- *   Shane at 364.digital through Resend when the RESEND_API_KEY secret is set;
- *   without it the entry still saves and the screen says no email was sent.
- *
- * BUILD stamp below is reported by /api/health. Bump it on every change.
+ * Bindings: DB illawarra-demo · KV illawarra · TIMING_DB run21syd-timing-2026
+ * (read only) · REG_DB run21syd (read only) · service TIMING run21syd-timing-2026.
+ * Secrets: DASH_PASSWORD, RESEND_API_KEY.
  */
-
-const BUILD = '017-1.4';
+const BUILD = '017-2.0';
 /*
  * CHANGELOG (newest first, old entries never edited)
- *   017-1.4  2 Dec 2026  Dashboard (/dashboard): password DASH_PASSWORD, remembers the
- *                        computer 14 days. Sales tiles, by distance, entries per
- *                        day, entrant list with live search, person panel, Excel
- *                        (CSV) download. Look-only. Race 1 rows take their real
- *                        RUN21SYD order dates (binding REG_DB -> run21syd, read only).
- *   017-1.3  2 Dec 2026  Logo as a cropped PNG served from /logo.png (stored once in
- *                        meta.logo_png). Gmail mangled their .webp logo, and the
- *                        .webp has wide empty margins that made it look small.
- *   017-1.2  2 Dec 2026  Lookup redesigned: photo banner with the search box on it,
- *                        and each result card carries the runner's own Race 1
- *                        photo (results.thumb), race number, distance and time.
- *   017-1.1  2 Dec 2026  Hero is their trail-runners photo (TrailCrew-02); logo larger,
- *                        hanging below the bar as on their site; Race 1 camera
- *                        labels ("5 km") taken off the photos.
- *   017-1.0  2 Dec 2026  First build: sign up, lookup, results with photos,
- *                        Race 1 copied in, confirmation email.
+ *   017-2.0  2 Dec 2026  Full RUN21SYD dashboard: the Worker is now the
+ *                        RUN21SYD file with this event's config and the demo
+ *                        pages on top. Data moved to RUN21SYD's tables.
+ *   017-1.4  2 Dec 2026  Simple dashboard (replaced by 2.0).
+ *   017-1.3  2 Dec 2026  Logo as a cropped PNG at /logo.png.
+ *   017-1.2  2 Dec 2026  Lookup with photo banner and runner photo cards.
+ *   017-1.1  2 Dec 2026  Trail-runners hero, larger logo, no camera labels.
+ *   017-1.0  2 Dec 2026  Sign up, lookup, results with photos, Race 1, email.
  */
 
-// ------------------------------------------------------------------ EVENT
+/**
+ * RUN21SYD — Cloudflare Worker
+ * Run 21 Sydney · Run 21 Events · three races, October to December 2026
+ * run21sydney.364.digital
+ * ---------------------------------------------------------------------------
+ * THIS IS NOT XRACE. It started life as the XRACE Worker and the plumbing
+ * survived — KV staging, the Shopify draft order, the HMAC on the webhook, the
+ * localStorage cart. Everything about WHAT is being sold is different. There
+ * are no shirts, no Hall of Fame, no Nippers and no ten locations.
+ *
+ * PAGES
+ *   /              Enter — pick a distance, an entry type, which race, then who.
+ *   /lookup        Public entrant search.
+ *   /embed/lookup  The same widget, page furniture off, for the Shopify site.
+ *   /manage        Manage my registration — change wave or drop a distance.
+ *   /thanks        Where comp and test entries land. Card payers land on Shopify.
+ *   /dashboard     Operator dashboard (009: Blue Lake 007's), behind the CZ26 password.
+ *   /dashboard/classic  The old dashboard, kept for the rest of the season.
+ *
+ * THE SHAPE OF THE FORM
+ *
+ *   1. PICK A DISTANCE. 21 KM, 10 KM or 5 KM.
+ *   2. PICK AN ENTRY TYPE. Single Entry only since 17 Nov 2026 (the Two Series
+ *      Pass is off sale; the step is skipped when there is one choice).
+ *   3. PICK WHICH RACE. One for a single. A Two Series Pass covers both races,
+ *      so it has nothing to choose and shows them ticked and locked.
+ *   4. WHO IS RUNNING. Name, gender, age group and a WAVE. No contact details —
+ *      see below.
+ *      Waves belong to the distance: seven in the half marathon, one each in
+ *      the 10 and the 5. One wave choice covers every race on a pass.
+ *   5. ENTRY PROTECTION, per entry.
+ *   6. ADD ANOTHER, or go to checkout. Then a promo code and pay.
+ *
+ *   THE CART SURVIVES THE BACK BUTTON. The whole order is written to
+ *   localStorage on every change, so somebody who reaches Shopify, remembers
+ *   their partner and hits back finds their list still there. On a two-entrant
+ *   order they will not type it all in again — they will give up.
+ *
+ * WHAT MAKES THIS BUILD DIFFERENT FROM EVERY OTHER 364 HEADLESS ONE
+ *
+ *   NO EMAIL IS ASKED FOR ON THIS FORM. Removed 16 September 2026, Freddo's
+ *   call. Shopify's checkout collects the address and Shopify sends the
+ *   confirmation; nothing ever goes out from us, so there was nothing for a
+ *   second address to be for. It also ends the 422 for good: Shopify validates
+ *   the domain on any email it is handed and refused the entire draft order
+ *   over it, and the surest way not to be refused is not to hand it one.
+ *
+ *   THE ADDRESS STILL LANDS IN D1 — IT JUST ARRIVES THE OTHER WAY ROUND. The
+ *   orders/paid webhook carries whatever the customer typed at Shopify's
+ *   checkout, and processPaidOrder writes it onto the order and onto every
+ *   entry on it. Manage my registration, the Mailchimp export and email search
+ *   on the dashboard all carry on working unchanged. What moved is the SOURCE
+ *   of the address, not whether there is one.
+ *
+ *   ONE ORDER, ONE ADDRESS. Shopify collects one email per checkout, so a
+ *   parent entering themselves and two children puts the same address on all
+ *   three rows. That is right: it is the person who can actually be written to,
+ *   and their manage link reaches every entry they paid for.
+ *
+ *   COMP AND TEST ENTRIES HAVE NO ADDRESS AT ALL, because they never touch
+ *   Shopify. Those rows land with the email blank, and the race office can type
+ *   one in from Find someone if that entrant ever needs a manage link.
+ *
+ *   THE MOBILE WENT THE SAME DAY. Twenty years of events and not one
+ *   race-morning text has ever been sent; broadcast SMS was considered and ruled
+ *   out. A field every entrant fills in and nobody ever reads is a step in the
+ *   way of a sale. The column stays in the database and on the exports — the
+ *   race office can type a number onto a row — but nothing asks for one.
+ *
+ *   SO THE ENTRY FORM COLLECTS NO CONTACT DETAILS AT ALL. The only way to reach
+ *   an entrant is the email Shopify took at the checkout.
+ *
+ *   BIB NUMBERS ARE NOT EMAILED. Shopify's confirmation cannot carry them and
+ *   nothing here sends mail. The entrant looks their number and start wave up on
+ *   Find my entry, which is a page on run21.com.au with /embed/lookup in it.
+ *   That page is load-bearing now: if it is not up, an entrant has no way to
+ *   find their bib.
+ *
+ *   ONE ENTRY BECOMES SEVERAL ROWS. A three-series pass is one thing bought and
+ *   three starts run. The RECEIVER does that fan-out; this file sends the pass
+ *   and the list of races and lets it. Nothing here multiplies a price by the
+ *   number of races — $199 is $199 whether it covers one start or three.
+ *
+ * ---------------------------------------------------------------------------
+ * MONEY. THE WORKER IS THE ONLY THING THAT KNOWS A PRICE.
+ *
+ * Pricing lives in KV; the constants below are only the seed. The dashboard's
+ * Pricing panel writes over them. Shopify has NO products for any of this — the
+ * Worker builds a DRAFT ORDER out of CUSTOM LINE ITEMS and sets every price
+ * itself.
+ *
+ * EARLY BIRD IS A DATE, NOT A BUTTON. Every price has an early and a standard
+ * figure and the switch is EARLY_BIRD_UNTIL. The browser is TOLD which band is
+ * running; the server works it out again at checkout and the server wins. A
+ * customer who left a tab open across the 1st of October pays standard.
+ *
+ * NO CARD FEE. Surcharging stopped being allowed in Australia, so from build
+ * 2026-10-27-a the price on the form is the price paid. The fee plumbing is
+ * left in place at 0 so old orders still read correctly.
+ *
+ * ---------------------------------------------------------------------------
+ * HOW A PAYMENT LANDS IN THE SHEET
+ *
+ *   1. The browser posts the whole order to /api/checkout.
+ *   2. The Worker recalculates every cent from KV pricing. The browser's numbers
+ *      are read for NOTHING except the promo code string and which buttons were
+ *      pressed.
+ *   3. The full payload is stashed in KV under a fresh UUID.
+ *   4. A Shopify draft order is created from custom line items with that UUID on
+ *      it as the note attribute _run21syd_token.
+ *   5. The customer pays on Shopify's invoice page.
+ *   6. Shopify fires orders/paid at /api/shopify/webhook. The HMAC is verified
+ *      against the app's client secret — an unverified body is never read.
+ *   7. The customer's email is lifted off that webhook — it is the only place we
+ *      ever see one — and added to the payload.
+ *   8. The Worker reads the payload back out of KV and POSTs it to the receiver,
+ *      which fans it out to one row per person per race and bibs every row.
+ *
+ *   NOTHING IS WRITTEN BEFORE THE MONEY MOVES. Abandoned carts expire out of KV
+ *   after a week and the sheet never hears about them.
+ *
+ * ---------------------------------------------------------------------------
+ * DEPLOY
+ *   Workers & Pages (Build > Compute > Workers & Pages) > the run21sydney
+ *   Worker > Edit code > Ctrl+A > delete > paste this whole file > Deploy.
+ *   (If Deploy is greyed out: click line 1, spacebar then backspace, then Deploy.
+ *   Check the version dropdown shows the new code as Active.)
+ *
+ *   SETTINGS > VARIABLES (plain text)
+ *     WEBHOOK_URL      the receiver's /exec URL
+ *     SHOPIFY_STORE    run21-australia.myshopify.com   (no https://, no slash)
+ *
+ *   SETTINGS > VARIABLES (click Encrypt before Save)
+ *     WEBHOOK_TOKEN          RUN21SYD2026token   (17 characters, matches the
+ *                            receiver's Script Property)
+ *     SHOPIFY_CLIENT_ID      from the Shopify app
+ *     SHOPIFY_CLIENT_SECRET  from the Shopify app — this also verifies the webhook
+ *
+ *   SETTINGS > BINDINGS
+ *     KV namespace, Variable name: KV   (must be exactly KV)
+ *     (TRAP: "Add binding" > "KV namespace" only shows a docs panel. The blue
+ *     "Add Binding" button at the BOTTOM advances to the real form. Then redeploy.)
+ *
+ *   DOMAIN
+ *     Worker > Domains > Add Domain > Custom domain > zone 364.digital >
+ *     prefix run21sydney > Add > wait for Active. Test on the real tab (Visit),
+ *     not Cloudflare's preview pane, with a hard refresh (Ctrl+Shift+R).
+ *
+ *   THE SHOPIFY APP (Dev Dashboard)
+ *     Scopes: write_draft_orders, read_draft_orders, write_orders, read_orders,
+ *     write_products, read_products. All six — the brief is right that a
+ *     narrower set does not work for draft-order checkout.
+ *     Custom distribution to run21-australia.myshopify.com.
+ *
+ *   THEN, IN ORDER:
+ *     /api/health          -> hit this FIRST, always
+ *     /api/shopify/diag    -> should report scopesOk true and name the store
+ *     /api/shopify/setup   -> registers the orders/paid webhook. Run it ONCE.
+ *
+ * BEFORE GO-LIVE
+ *   · TEST_PAYMENTS = false        DONE, 4 August 2026 — real money is possible
+ *   · Delete the /api/shopify/diag and /api/shopify/setup routes
+ *   · Rotate SHOPIFY_CLIENT_SECRET
+ *   · Check the Shopify order confirmation email is switched ON and reads the
+ *     way Run 21 want it to. It is now the ONLY thing the entrant receives —
+ *     Settings > Notifications > Order confirmation in the Shopify admin.
+ *   · Nothing in this build sends mail. The send-as alias line that used to sit
+ *     here went with the entry form's email field on 16 September 2026.
+ *
+ * LOOK AND FEEL: RUN 21, matched to the live Shopify site rather than to the
+ * brief's Dark Blue row. Orange #f26522 through to teal #2fae8f as one gradient
+ * behind everything, white Bebas Neue on the gradient, white cards with near-
+ * black Poppins inside them. Admin is the standard 364 light red. Green means
+ * "a file moves" and nothing else.
+ * ---------------------------------------------------------------------------
+ */
+
+// ── WHICH BUILD IS ACTUALLY RUNNING ─────────────────────────────────────────
+// Bump this on every reissue. /api/health reports it, so there is never any
+// argument about whether a paste actually went live — you read the stamp back
+// off the running Worker instead of guessing from whether a feature appeared.
+// Two rounds of "I changed it and nothing happened" is what put this here.
+const BASE_BUILD = '2026-12-01-b';
+
+/* ============================================================ CHANGELOG ====
+ * What changed, newest first. One entry per build. Add a line here before
+ * handing the file over — never edit an old entry.
+ *
+ * 2026-12-01-b · 009 · BANK RECONCILIATION. Money › Bank account gets a
+ *        Reconciliation card: the statement checked against itself (each
+ *        balance = previous balance + amount; opening + in − out = closing;
+ *        any jump listed as a missing line) and card sales in `orders` against
+ *        Shopify payouts in the bank, by month. Paste-in now treats a line as
+ *        already there when date, amount and balance match, whatever the
+ *        wording (CommBank's CSV and PDF word Shopify differently), and a
+ *        heading row is skipped quietly. Data: the 1 Dec CommBank CSV
+ *        (30 Jun–30 Nov) loaded straight into D1 — 35 new lines, the 28 already
+ *        there matched exactly; 9 Oct $255.54 regrouped to Shopify sales; rule
+ *        DIRECT CREDIT now → Shopify sales (was Sales, a group no line used).
+ *
+ * 2026-12-01-a · 009 · BANK ACCOUNT SCREEN BACK. An earlier build had a bank
+ *        account page (pasted bank statement, groups, notes, rules) whose code
+ *        was lost when the Worker was replaced on 27 Oct; its data stayed in
+ *        D1 (ledger, ledger_cats, ledger_rules). Rebuilt on those same tables
+ *        as Money › Bank account: money out / in / balance, totals by group,
+ *        every line with its group and note, paste-in of new statement lines
+ *        (duplicates skipped), and rules.
+ *
+ * 2026-11-17-b · 009 · Headline for one race: "Race Two · Sunday 6 December 2026"
+ *        and "21, 10 or 5 kilometres." (Freddo's wording); "pick your races"
+ *        dropped from the line under it.
+ *
+ * 2026-11-17-a · 009 · ONE RACE LEFT. The Two Series Pass is off sale: Single
+ *        Entry is the only entry type, so the form skips the "How many races?"
+ *        step. The form and checkout only offer races whose day has not
+ *        passed (Race One, 15 Nov, is gone), and with one race left it is
+ *        filled in. Existing Two Series Pass entries keep their name
+ *        everywhere (PASS_LABELS). A cart saved in a browser before this
+ *        that holds a pass or a finished race is dropped on load.
+ *
+ * 2026-11-10-a · 011 · BIB CODES TO THE TIMER. The timer pull now carries each
+ *        starter's 5-letter bib code (bib_codes) as "Code", so the timer can read
+ *        a bib by its letters when the number is half hidden.
+ *
+ * 2026-11-09-b · 010 · TIMER PULL. /api/export?view=timer&race=R1 (or R2) hands
+ *        the My Lappy timer one race's starters, in the shape the timer reads:
+ *        Race number, Distance, Start, First name, Last name, Gender, Age group,
+ *        Status. Active starts only, card and comp orders (test orders never),
+ *        no email, no phone. Same EXPORT_TOKEN as the Excel pull. The timer for
+ *        each race day (run21syd-timing-2026 for R1, run21syd-r2-timing-2026
+ *        for R2) sets REG_URL to its race and pulls every 20 seconds.
+ *
+ * 2026-11-09-a · 009 · FREE ORDERS FIXED. A promo code that makes the order
+ *        free (e.g. a 100% code) failed with D1_ERROR NOT NULL: a free order
+ *        never reaches Shopify, so it has no email, and entries.email is NOT
+ *        NULL in D1. The entry now saves with a blank email (''), never a
+ *        made-up one. The race office can type the address in on Entries.
+ * 2026-11-04-b · 009 · COPY, NOT CSV. The Entries screen's Download button and
+ *        the Wave counts, Mailchimp list, Orders and Everything buttons no
+ *        longer save a CSV file. Each opens the same box as Season's export:
+ *        the list ready to copy, with a Copy everything button, so it pastes
+ *        straight into Excel one row per line, headings and all. The Excel
+ *        link in Settings is unchanged.
+ * 2026-11-04-a · 009 · BIB CODES. Freddo's 1,500 five-letter codes, one per race
+ *        number 1001 to 2500, live in the D1 table bib_codes (bib, code),
+ *        which the Worker creates and fills by itself the first time it is
+ *        needed. The code is matched on the race number, so it follows a
+ *        number wherever it goes, including a move between races. Every
+ *        start-list export now has a CODE column beside BIB. A number
+ *        outside 1001 to 2500 has a blank code. The MYLAPS timing and photos
+ *        module reads the same table.
+ * 2026-11-02-a · 009 · MOVE BETWEEN RACES. On the dashboard's Entries screen an
+ *        open race now has a "Move to Race One / Race Two" button. The entrant
+ *        keeps their distance and wave, gets the next race number in the other
+ *        race, and no money changes hands. The old number is never reused:
+ *        race_config.bib_high (added by the dashboard on first use) holds the
+ *        highest number moved out, and nextBib counts above it.
+ *        Not offered when the entry is already in the other race (a Two
+ *        Series Pass), nor into a race whose day has already come. Every move
+ *        goes in the change log.
+ * 2026-10-27-a · 009 · CARD FEE REMOVED. Surcharging is no longer allowed in
+ *        Australia, so the 1.5% card processing fee is gone everywhere: the
+ *        order summary on the entry form, the Shopify line items, and the
+ *        Card fee boxes in both dashboards. The fee is fixed at 0 in code and
+ *        any rate saved in KV is ignored, so it cannot come back by a stray
+ *        save. Old orders keep the fee they paid (orders.fee_cents is
+ *        untouched and still shows in the downloads).
+ * 2026-10-01-b · 009 · Season's Sales list now leads with the number of people who
+ *        entered in each period (Sales today through All time), with the
+ *        dollar value in smaller writing beside it. People count every entry
+ *        except test orders, comp included; dollars are card orders only.
+ * 2026-10-01-a · 009 · DASHBOARD UPGRADE. /dashboard is now Blue Lake 007's
+ *        dashboard (blue lake 007 · 2.6, 28 Sep 2026) rebuilt on this build's
+ *        own tables: Season (Entries, Taken, a Sales list for today,
+ *        yesterday, 7, 30 and 90 days and all time, and each race), Entries,
+ *        Numbers, Pricing, Discounts, Campaigns and Settings. Left out:
+ *        People, Upgrades, days to the next race, Changes, Emails, FAQ and the
+ *        website screens. The old dashboard moves to /dashboard/classic for the
+ *        rest of the season. Campaigns needed three quiet hooks on the
+ *        registration side — the entry page notes a visit on a ?door= link,
+ *        checkout notes each cart, a paid order records its campaign — none
+ *        of which can stop a page or an order. New tables camp_links,
+ *        camp_visits, camp_carts and the column orders.door are made by the
+ *        Worker on first use. Registration itself is unchanged.
+ * 2026-09-16-c · Live build before 009 (no changelog before this one).
+ * ======================================================================== */
+
+// ── EVENT ───────────────────────────────────────────────────────────────────
 const EVENT = {
+  code: 'ILLA',
   name: 'Illawarra Escarpment Traverse',
-  year: '2027',
-  dateLong: 'Saturday 30 October 2027',
-  dateShort: 'Saturday 30 October',
-  place: 'Illawarra, NSW',
-  theirSite: 'https://illawarraescarpmenttraverse.au/',
-  sender: 'Shane at 364.digital <shane@364.digital>',
+  short: 'Illawarra Escarpment Traverse',
+  client: 'Traivora',
   currency: 'AUD',
 };
 
-const ASSET = 'https://illawarraescarpmenttraverse.au/wp-content/uploads/';
-const IMG = {
-  logo: ASSET + '2026/05/logo-1.webp',
-  hero: ASSET + '2026/06/TrailCrew-02.png',
-  c6: ASSET + '2026/06/5-1024x768.webp',
-  c19: ASSET + '2026/06/6-1024x768.webp',
+// ── HEADER IMAGE ────────────────────────────────────────────────────────────
+// Lives in Cloudflare R2 on the shared 364 bucket, one folder per client code.
+// Swap the file under the same name and the picture changes with no redeploy.
+// Set HERO_IMG to '' to drop the header — the pages fall back to text.
+//
+// FILENAME CASE MATTERS. R2 is case-sensitive: header.JPG and header.jpg are two
+// different objects. If the header does not appear, open HERO_IMG directly in a
+// browser tab before you touch anything in here.
+const ASSETS   = 'https://assets.364.digital/';
+const HERO_IMG = ASSETS + 'run21syd/header.jpg';
+const HERO_ALT = 'Runners on the Parramatta River path at Sydney Olympic Park';
+
+// ── THE LOGO ────────────────────────────────────────────────────────────────
+// Same bucket, same rule: swap the file under the same name and the logo
+// changes with no redeploy.
+//
+// USE A PNG OR AN SVG, NOT A JPG. This sits on the gradient, so it needs a
+// transparent background — a JPG carries a white box around it and there is no
+// way to hide that. Export it white, because it only ever appears on the sweep.
+//
+// FILENAME CASE MATTERS. R2 is case-sensitive: logo.PNG and logo.png are two
+// different objects. If the logo does not appear, open LOGO_IMG directly in a
+// browser tab before touching anything in here.
+//
+// Set LOGO_IMG to '' and the header falls back to the RUN21 wordmark set in
+// Bebas, which is a perfectly good stand-in — nothing breaks.
+const LOGO_IMG = ASSETS + 'run21syd/logo.png';
+const LOGO_H   = 46;   // height in px on a desktop; it scales down on a phone
+
+// ── BACK TO THE MAIN SITE ───────────────────────────────────────────────────
+// Somebody who lands on the entry form with a question currently has nowhere to
+// go but the back button, and a back button part-way through a form is an
+// abandoned entry. These are the three things they are most likely to want.
+// Set any of them to '' and that link disappears.
+const SITE_URL  = 'https://run21.com.au';
+const FAQ_URL   = 'https://run21.com.au/pages/faq';
+const CONTACT_EMAIL = 'contact@run21.com.au';
+
+// ── WHERE "MANAGE MY REGISTRATION" LIVES ────────────────────────────────────
+// The lookup card carries a button through to Manage my registration. When the
+// lookup is embedded on the Shopify site that button has to leave the iframe and
+// land on the SHOPIFY page holding the manage widget — not on this Worker, which
+// the public never sees.
+//
+// Leave it as '/manage' and everything still works; it just sends people to the
+// Worker's own copy of the page. Set it to the Shopify page once that page
+// exists, e.g. 'https://run21.com.au/pages/manage-my-entry'.
+const MANAGE_URL = '/manage';
+
+// ── THE RACES ───────────────────────────────────────────────────────────────
+// TWO RACES from 18 August 2026. The 11 October race and the Three Series Pass
+// both came out together, and the two that remain were renumbered: what used to
+// be Race Two is now Race One.
+//
+// NOTHING IN THIS FILE COUNTS TO THREE ANY MORE. Every "is this the whole
+// series" test reads RACES.length rather than a literal, so adding a third race
+// back is this array plus its pass and its prices — no logic changes.
+//
+// code is what travels in the payload and what the receiver maps to a tab. The
+// tab names themselves live in the receiver and only there — this file must
+// never need to know them.
+const RACES = [
+  { code: 'R1', name: 'Race Day', date: 'Saturday 30 October 2027', short: '30 Oct', iso: '2027-10-30' },
+];
+const RACE_CODES = RACES.map((r) => r.code);
+function raceFor(code) { return RACES.filter((r) => r.code === code)[0] || null; }
+
+// ── DISTANCES (the brief calls these RACE IDs) ──────────────────────────────
+// km is what makes "down a distance" decidable without a lookup table.
+const DISTANCES = [
+  { id: '19', label: '19KM', sub: 'Stanwell Park Beach Reserve to Hopetoun Park. Hard.', sku: '19KM', km: 19 },
+  { id: '6',  label: '6KM',  sub: 'Hopetoun Park, Bulli Tops. Moderate.',               sku: '6KM',  km: 6  },
+];
+const DISTANCE_IDS = DISTANCES.map((d) => d.id);
+function distFor(id) { return DISTANCES.filter((d) => d.id === id)[0] || null; }
+
+// ── PASSES ──────────────────────────────────────────────────────────────────
+// n is how many races the entrant must pick. THE THREE SERIES PASS IS GONE —
+// removed 18 August 2026 along with the October race.
+//
+// With two races, a Two Series Pass now covers BOTH of them, so there is nothing
+// left to choose on it and the form says so rather than showing a picker with
+// no decision in it. The SKU is deliberately still 2SERIES: it is what was sold
+// under that name and what reconciliation runs on.
+//
+// 17 NOVEMBER 2026: THE TWO SERIES PASS IS OFF SALE. Race One has been run, so
+// only Single Entry is sold. Entries already sold as a Two Series Pass keep
+// that name through PASS_LABELS, which every screen and export reads.
+const PASSES = [
+  { code: '1', n: 1, label: 'Single Entry',    sub: 'One race, your pick.',            sku: '1SERIES' },
+];
+const PASS_CODES = PASSES.map((p) => p.code);
+function passFor(code) { return PASSES.filter((p) => p.code === code)[0] || null; }
+const PASS_LABELS = { '1': 'Single Entry', '2': 'Two Series Pass', '3': 'Three Series Pass' };
+
+// Races still open for entry: race day itself included, gone the day after.
+function openRaces() { const t = sydneyToday(); return RACES.filter((r) => r.iso >= t); }
+
+// ── WAVES ───────────────────────────────────────────────────────────────────
+// Per DISTANCE, not per race day. Chosen by the entrant and compulsory. The 10
+// and the 5 have exactly one each — the form still shows it, because seeing the
+// start time you have been given is worth more than saving a tap.
+const WAVES = {
+  '19': [{ wave: '07:00', target: '' }],
+  '6':  [{ wave: '10:00', target: '' }],
+};
+function waveList(id) { return (WAVES[id] || []).map((w) => w.wave); }
+
+const WAVE_BLURB =
+  'You can choose any wave start in the half marathon — the target times are just a guide. ' +
+  'The half marathon course closes at 9:00 am for runners. For walkers the course stays open until ' +
+  '9:30 am. Walkers, and anyone expecting to take three hours or longer, please start in the 6:00 am ' +
+  'wave. Merit prizes in the half marathon are awarded only to entrants who start in the 7:30 am wave.';
+
+// ── OPTION LISTS ────────────────────────────────────────────────────────────
+const GENDERS = ['Male', 'Female', 'X'];
+const AGE_GROUPS = ['10-19', '20-29', '30-39', '40-49', '50-59', '60-69', '70-79', '80+'];
+
+// ── PRICING SEED (KV wins the moment the dashboard saves) ───────────────────
+// early and std for every distance and pass. EARLY_BIRD_UNTIL is inclusive:
+// an order placed on 30 September gets the early price, one placed on the 1st
+// of October does not.
+const DEFAULT_PRICING = {
+  surchargePct: 0,   // NO CARD FEE (Australia, Oct 2026). Do not raise.
+  earlyBirdUntil: '2026-11-30',
+  // The three-series column is gone with the pass. If a saved KV pricing blob
+  // still has a '3' in it that is harmless — getPricing only reads the keys
+  // this seed defines.
+  entries: {
+    '19': { '1': { early: 100, std: 100 } },
+    '6':  { '1': { early: 50, std: 50 } },
+  },
+  protection: {
+    standard:   { label: 'Standard No Refund Entry', blurb: 'Your entry is not refundable or transferable.',              sku: '',         price: 0  },
+    flexible:   { label: 'Flexible entry',           blurb: 'Change your name over or move to another race.',             sku: 'FLEXI-10', price: 10 },
+    refundable: { label: 'Refundable entry',         blurb: 'Pull out any time before race day and get your money back.', sku: 'FLEXI-50', price: 50 },
+  },
+};
+const PROT_CODES = ['standard', 'flexible', 'refundable'];
+
+// ── PAYMENTS: TEST MODE ─────────────────────────────────────────────────────
+// TRUE  = no Shopify call at all. The order goes straight through the receiver
+//         stamped method='test' with a TEST reference. Nothing is charged.
+// FALSE = real money. A Shopify draft order is created and the customer pays.
+//
+// FLIPPED TO FALSE, 4 AUGUST 2026, at Freddo's request and as the brief asked —
+// live payments straight away.
+//
+// THIS FILE CANNOT TAKE A PAYMENT ON ITS OWN. With this false, the three
+// SHOPIFY_* variables MUST be set on the Worker or the entry form gets as far as
+// the pay button and then says Shopify is not configured. Check /api/health
+// shows shopifyStore, shopifyClientId and shopifyClientSecret all true BEFORE
+// you deploy this, or the form is dead in the water.
+//
+// Whether a card is really charged then depends on which gateway is enabled in
+// Shopify: with the Bogus Gateway on, nothing real happens and you can put a
+// whole order through end to end for free. With a live provider on, it is real
+// money. Shopify decides that, not this file.
+//
+// Set it back to true and nothing can be charged — useful for demoing the form
+// to somebody with Shopify out of the way.
+const TEST_PAYMENTS = true;   // 017: always. This demo never takes money.
+
+// Shopify Admin API version. One edit here when it needs moving.
+const SHOPIFY_API = '2025-01';
+
+// How long an unpaid order sits in KV before it evaporates.
+const STAGE_TTL = 60 * 60 * 24 * 7;
+
+// Dashboard sessions.
+const SESSION_TTL = 60 * 60 * 24 * 14;
+
+// Twenty entrants in one order is a running club, not a family.
+const MAX_ENTRIES = 20;
+
+// ── SMALL HELPERS ───────────────────────────────────────────────────────────
+const money = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const clean = (v, max) => {
+  let s = String(v == null ? '' : v).replace(/[\t\r\n]+/g, ' ').trim();
+  if (max && s.length > max) s = s.slice(0, max);
+  return s;
+};
+const json = (obj, status = 200) =>
+  new Response(JSON.stringify(obj), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+  });
+const html = (body) =>
+  new Response(body, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+const esc = (s) => String(s == null ? '' : s)
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+// A participant's name. Letters, spaces, hyphens and apostrophes — real names
+// have all four and nothing else belongs on a bib or in a CSV.
+function cleanName(v) {
+  return String(v == null ? '' : v)
+    .replace(/[^A-Za-z\u00C0-\u024F' \-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 60);
+}
+
+// THERE IS NO EMAIL VALIDATOR IN THIS FILE ANY MORE, and there should not be one
+// again. The form does not ask for an address, the Worker never hands Shopify
+// one, and the only address that exists arrives already typed and already
+// accepted on Shopify's own checkout. Checking it again on the way in would be
+// second-guessing the one system that has actually met the customer.
+
+// ── NO CONTACT DETAILS ARE COLLECTED ON THIS FORM ──────────────────────────
+// Email went on 16 September 2026; the mobile went the same day. Neither is
+// asked for and neither is needed.
+//
+// THE MOBILE WENT BECAUSE IT WAS NEVER USED. Twenty years of events and not one
+// race-morning text has ever been sent. Broadcast SMS was considered and ruled
+// out. A field every entrant fills in and nobody ever reads is a step in the way
+// of a sale, and the country-code picker it needed was the most fiddly control
+// on the page.
+//
+// WHAT REPLACED BOTH: Shopify's checkout takes the email and sends the
+// confirmation; the entrant reads their bib number and start wave off Find my
+// entry on run21.com.au. There is no message this build needs to push at
+// anybody, so there is nothing it needs an address or a number for.
+//
+// THE DATABASE COLUMNS STAY. entries.phone_e164 and entries.email are still
+// there, still exported, still editable from the dashboard, and still searched
+// by Find someone — so the race office can type a number onto a row when they
+// have a reason to. Nothing is asked for; things can still be recorded.
+//
+// PUTTING A MOBILE FIELD BACK is a bigger job than deleting one: the E.164
+// normalising, the trunk-zero stripping and the country picker all came out with
+// it. The last version that had them is BUILD 2026-09-16-b.
+
+// Today, in Sydney. The early-bird switch is a DATE, and a Worker running in
+// UTC would flip it ten hours early for an Australian customer — which means
+// somebody entering at 9am on 30 September in Sydney would be charged the
+// standard price. Do not simplify this to toISOString().
+function sydneyToday() {
+  const f = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Australia/Sydney', year: 'numeric', month: '2-digit', day: '2-digit',
+  });
+  return f.format(new Date());   // yyyy-mm-dd
+}
+
+// ── PAYMENT REFERENCES / IDEMPOTENCY ────────────────────────────────────────
+// The reference is the idempotency key and the receiver dedupes on it: if the
+// ref is already in any tab, the receiver returns ok WITHOUT writing again.
+//
+// For a CARD order the ref is built from the Shopify order id, which is unique
+// per order and identical on every webhook retry. Shopify retries orders/paid
+// on any non-200, so this is what stops somebody being entered twice.
+//
+// For a COMP or TEST order there is no Shopify order, so the browser mints one
+// id per submission and resends it on every attempt. Anything that does not look
+// like real entropy is replaced with a server-side UUID.
+function paymentRef(prefix, requestId) {
+  const id = clean(requestId, 60).replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  const key = id.length >= 16 ? id.slice(0, 32) : crypto.randomUUID().replace(/-/g, '').toUpperCase();
+  return prefix + '-' + key;
+}
+
+// ── PRICING (KV) ────────────────────────────────────────────────────────────
+async function getPricing(env) {
+  let saved = null;
+  try {
+    const raw = env.KV ? await env.KV.get('pricing') : null;
+    if (raw) saved = JSON.parse(raw);
+  } catch (_) { /* a corrupt key must never take the form down */ }
+  const p = JSON.parse(JSON.stringify(DEFAULT_PRICING));
+  if (!saved) return p;
+
+  // A rate saved in KV before Oct 2026 is ignored: there is no card fee.
+  if (saved.earlyBirdUntil) p.earlyBirdUntil = clean(saved.earlyBirdUntil, 10);
+  DISTANCE_IDS.forEach((d) => {
+    PASS_CODES.forEach((k) => {
+      const s = ((saved.entries || {})[d] || {})[k];
+      if (!s) return;
+      if (s.early != null) p.entries[d][k].early = money(s.early);
+      if (s.std != null) p.entries[d][k].std = money(s.std);
+    });
+  });
+  PROT_CODES.forEach((k) => {
+    const s = (saved.protection || {})[k];
+    if (s && s.price != null) p.protection[k].price = money(s.price);
+  });
+  return p;
+}
+
+// Which band is running right now, and what one entry costs in it. The SERVER
+// decides this, always — the browser is only ever told the answer.
+function bandNow(pricing) {
+  return sydneyToday() <= clean(pricing.earlyBirdUntil, 10) ? 'early' : 'std';
+}
+function priceFor(pricing, distId, passCode, band) {
+  const cell = (pricing.entries[distId] || {})[passCode];
+  if (!cell) return null;
+  return money(band === 'early' ? cell.early : cell.std);
+}
+
+// Everything the entry form needs to draw itself, and nothing it does not.
+function publicConfig(pricing) {
+  const band = bandNow(pricing);
+  return {
+    event: { name: EVENT.name, short: EVENT.short, client: EVENT.client, currency: EVENT.currency },
+    races: openRaces(),
+    distances: DISTANCES,
+    passes: PASSES,
+    band: band,
+    earlyBirdUntil: pricing.earlyBirdUntil,
+    // A flat price table the browser can look up without doing any arithmetic:
+    // prices['21']['3'] is what a three-series half marathon costs today.
+    prices: (() => {
+      const out = {};
+      DISTANCE_IDS.forEach((d) => {
+        out[d] = {};
+        PASS_CODES.forEach((k) => { out[d][k] = priceFor(pricing, d, k, band); });
+      });
+      return out;
+    })(),
+    protection: PROT_CODES.map((k) => ({
+      code: k, label: pricing.protection[k].label,
+      blurb: pricing.protection[k].blurb, price: money(pricing.protection[k].price),
+    })),
+    waves: WAVES,
+    waveBlurb: WAVE_BLURB,
+    genders: GENDERS,
+    ageGroups: AGE_GROUPS,
+    surchargePct: pricing.surchargePct,
+    testMode: TEST_PAYMENTS,
+  };
+}
+// ── RECEIVER — now a direct D1 call instead of an HTTP post ─────────────────
+// Same name, same arguments, same return shape, so every call site in this file
+// carries on unchanged: checkout, the Shopify webhook, the dashboard, manage.
+async function receiver(env, payload) {
+  if (!env.DB)
+    return { ok: false, error: 'Registration is not connected yet. The D1 binding DB is missing on the Worker.' };
+
+  const b = payload || {};
+  const a = clean(b.action, 40);
+
+  try {
+    // No action means a paid order landing. That is the hot path.
+    if (!a) return await writeOrder(env, b);
+
+    if (a === 'validate-code') return await validateCode(env, b.code);
+    if (a === 'auth-password') {
+      const pw = env.DASH_PASSWORD || 'CZ26';
+      return sameSecret(clean(b.password, 40), pw)
+        ? { ok: true } : { ok: false, error: 'That password did not work.' };
+    }
+    if (a === 'manage-request') return await manageRequest(env, b.identifier);
+    if (a === 'manage-load')    return await manageLoad(env, b.link);
+    if (a === 'manage-change')  return await manageChange(env, b);
+    if (a === 'dash-log') {
+      await logChange(env, OPERATOR_LABEL, null, clean(b.logAction, 40), '', '', clean(b.detail, 2000));
+      return { ok: true };
+    }
+    if (a === 'dash-summary')      return await dashSummary(env);
+    if (a === 'dash-startlist')    return await dashStartlist(env);
+    if (a === 'dash-waves')        return await dashWaves(env, b.sheet);
+    if (a === 'dash-export')       return await dashExport(env);
+    if (a === 'dash-mailchimp')    return await dashMailchimp(env);
+    if (a === 'dash-find')         return await dashFind(env, b.q);
+    if (a === 'dash-edit')         return await dashEdit(env, b);
+    if (a === 'dash-withdraw')     return await dashWithdraw(env, b);
+    if (a === 'dash-changes')      return await dashChanges(env, b.q);
+    if (a === 'dash-codes-get')    return await dashCodesGet(env);
+    if (a === 'dash-codes-set')    return await dashCodesSet(env, b.codes);
+    if (a === 'dash-bib-status')   return await dashBibStatus(env);
+    if (a === 'dash-bib-renumber') return await dashBibRenumber(env, b.sheet);
+    if (a === 'dash-bib-run')      return await dashBibRun(env, b.sheet, b.run);
+    if (a === 'dash-bib-clear')    return await dashBibClear(env, b.sheet);
+
+    return { ok: false, error: 'Unknown action: ' + a };
+  } catch (err) {
+    // The callers expect an object back, never a throw. Keep that contract.
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+}
+
+// Only ever called with 'q=<term>' by /api/lookup.
+async function receiverGet(env, params) {
+  if (!env.DB) return { ok: false, error: 'The D1 binding DB is missing on the Worker.' };
+  try {
+    return await lookup(env, new URLSearchParams(String(params || '')).get('q') || '');
+  } catch (err) {
+    return { ok: false, error: 'Lookup failed: ' + String((err && err.message) || err) };
+  }
+}
+
+// ── D1 ENGINE ───────────────────────────────────────────────────────────────
+// Names here are deliberately distinct from the ones already in this file.
+// runSql not run, nowTs not now, and there is no second copy of RACES,
+// DISTANCES, WAVES, clean, json, raceFor or distFor — those are yours, above.
+const OPERATOR_LABEL = 'ILLA operator';
+const TZ = 'Australia/Sydney';
+
+// ALL MONEY IS INTEGER CENTS in the database. The rest of this file is in
+// dollars, so the conversion happens here and nowhere else.
+const cents = (v) => Math.round((Number(v) || 0) * 100);
+const dollars = (c) => (Number(c) || 0) / 100;
+const nowTs = () => Math.floor(Date.now() / 1000);
+
+const all = async (env, sql, params) => (await env.DB.prepare(sql).bind(...(params || [])).all()).results || [];
+const one = async (env, sql, params) => await env.DB.prepare(sql).bind(...(params || [])).first();
+const runSql = async (env, sql, params) => await env.DB.prepare(sql).bind(...(params || [])).run();
+
+// PASSES in this file is an array of objects, so a pass code becomes a label
+// through passFor() rather than a lookup map.
+function passLabel(code) { return PASS_LABELS[String(code || '')] || String(code || ''); }
+
+// Sydney time for anything a human reads. The database is UTC seconds
+// throughout — storing local time is how you get an hour-wide hole every April.
+function sydney(ts, withTime) {
+  if (!ts) return '';
+  const opts = withTime
+    ? { timeZone: TZ, day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }
+    : { timeZone: TZ, day: '2-digit', month: 'short', year: 'numeric' };
+  return new Intl.DateTimeFormat('en-AU', opts).format(new Date(ts * 1000));
+}
+function sydneyDayStart(daysAgo) {
+  return Math.floor(new Date(sydneyToday() + 'T00:00:00+11:00').getTime() / 1000) - (daysAgo * 86400);
+}
+
+// Constant-time compare, for the dashboard password and the export token.
+function sameSecret(a, b) {
+  const x = String(a == null ? '' : a), y = String(b == null ? '' : b);
+  if (!x || !y || x.length !== y.length) return false;
+  let diff = 0;
+  for (let i = 0; i < x.length; i++) diff |= (x.charCodeAt(i) ^ y.charCodeAt(i));
+  return diff === 0;
+}
+
+// ── WRITING A PAID ORDER ────────────────────────────────────────────────────
+// THE DEDUPE IS THE PRIMARY KEY. Shopify retries orders/paid on any non-200 and
+// paymentRef comes from the Shopify order id, so a retry carries the identical
+// reference. INSERT OR IGNORE either writes or does nothing, and meta.changes
+// says which. Nothing written means a duplicate delivery: answer ok, write
+// nothing, and Shopify stops retrying.
+async function writeOrder(env, p) {
+  const ref = clean(p.paymentRef || p.order, 80);
+  if (!ref) return { ok: false, error: 'No payment reference on that order.' };
+  const entries = Array.isArray(p.entries) ? p.entries : [];
+  if (!entries.length) return { ok: false, error: 'That order had no entries on it.' };
+
+  const method = ['card', 'comp', 'test'].indexOf(clean(p.method, 10)) !== -1 ? clean(p.method, 10) : 'card';
+  const ts = nowTs();
+
+  // ONE ADDRESS PER ORDER, AND IT CAME FROM SHOPIFY'S CHECKOUT. The entry form
+  // does not ask for one, so this is the only email that exists: whatever the
+  // customer typed when they paid, lifted off the orders/paid webhook by
+  // processPaidOrder. It goes on the order AND on every entry on it, because
+  // Manage my registration, the Mailchimp export and dashboard search all read
+  // entries.email and none of them should have to join back to the order.
+  //
+  // A COMP OR TEST ORDER HAS NONE, because it never went near Shopify. Those
+  // rows land with email NULL and that is correct — do not invent a placeholder,
+  // because a fake address in the Mailchimp export is worse than a gap.
+  const orderEmail = clean(p.buyerEmail, 120).toLowerCase() || null;
+
+  // THE MOBILE COLUMN IS NOT ASKED FOR ANY MORE and will usually be empty. Every
+  // line item is requires_shipping:false, so Shopify's checkout has no shipping
+  // step and no phone box — if a number does come back on the webhook it is
+  // because the customer's Shopify account already had one. Recorded if it turns
+  // up, never chased, never used.
+  const orderPhone = clean(p.buyerPhone, 20) || null;
+  let goods = 0;
+  entries.forEach((e) => { goods += cents(e.price) + cents(e.protectAmt); });
+
+  const ins = await runSql(env,
+    `INSERT OR IGNORE INTO orders
+       (payment_ref, order_label, method, buyer_email, currency,
+        goods_cents, discount_cents, fee_cents, amount_cents, promo_code,
+        ordered_at, created_at, notes)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    [ref, clean(p.order, 40), method,
+     orderEmail,
+     clean(p.currency, 4) || 'AUD',
+     goods, cents((p.discount || {}).amount), cents(p.cardFee), cents(p.amount),
+     clean((p.discount || {}).code, 40) || null,
+     p.orderedAt ? Math.floor(new Date(p.orderedAt).getTime() / 1000) || ts : ts,
+     ts, clean(p.notes, 500) || null]);
+
+  if (!ins.meta.changes) {
+    const had = await one(env,
+      `SELECT COUNT(*) AS n FROM starts s JOIN entries e ON e.id = s.entry_id WHERE e.payment_ref = ?`, [ref]);
+    return { ok: true, duplicate: true, ref, rows: (had && had.n) || 0 };
+  }
+
+  // ---- the fan-out ----
+  // One entry row per person, one start row per race. A Two Series Pass is one
+  // entry and two starts, taking a bib from each round's own series.
+  //
+  // THE ORDER ROW IS A CLAIM AND AN UNFINISHED CLAIM MUST BE RELEASED. There is
+  // no transaction across the awaits below, so a failure half way would leave
+  // the order row written — and Shopify's retry would see it, conclude "already
+  // done", and leave somebody paid and half entered with nothing saying so. Any
+  // failure deletes the order row on the way out; the cascade takes the rest.
+  let rows = 0;
+  try {
+    for (const e of entries) {
+      const who = e.participant || {};
+      const dist = distFor(clean(e.raceId, 4)) ? clean(e.raceId, 4) : '21';
+      const er = await runSql(env,
+        `INSERT INTO entries
+           (payment_ref, distance, pass, fname, lname, gender, age_group, email, phone_e164,
+            protection, price_cents, protection_cents, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [ref, dist, clean(e.pass, 2) || '1',
+         clean(who.firstName, 60), clean(who.lastName, 60),
+         clean(who.gender, 10), clean(who.ageGroup, 10),
+         orderEmail || '', orderPhone,   // entries.email is NOT NULL in D1: blank, never invented
+         clean(e.protection, 20) || 'standard',
+         cents(e.price), cents(e.protectAmt), ts, ts]);
+      const entryId = er.meta.last_row_id;
+
+      const races = (Array.isArray(e.races) ? e.races : []).filter((c) => RACE_CODES.indexOf(c) !== -1);
+      for (const code of races) {
+        // BIB ALLOCATION IS READ-THEN-WRITE AND NOT ATOMIC. Two orders in the
+        // same instant read the same MAX(bib); UNIQUE(race_code,bib) refuses the
+        // second, which is right — a duplicate bib is far worse than a retry —
+        // so this reads again and takes the next free number.
+        let placed = false;
+        for (let attempt = 0; attempt < 5 && !placed; attempt++) {
+          const bib = await nextBib(env, code);
+          try {
+            await runSql(env,
+              `INSERT INTO starts (entry_id, race_code, bib, distance, wave, status, created_at, updated_at)
+               VALUES (?,?,?,?,?, 'active', ?, ?)`,
+              [entryId, code, bib, dist, clean(who.wave, 10), ts, ts]);
+            placed = true; rows++;
+          } catch (err) {
+            if (String(err).indexOf('UNIQUE') === -1) throw err;
+          }
+        }
+        if (!placed) throw new Error('Could not allocate a bib in ' + code + ' after 5 attempts.');
+      }
+    }
+  } catch (err) {
+    try { await runSql(env, `DELETE FROM orders WHERE payment_ref = ?`, [ref]); } catch (_) { /* see above */ }
+    throw err;
+  }
+  await ndOrderLanded(env, ref, p);   // 009: Campaigns. Cannot fail the order.
+  return { ok: true, ref, rows };
+}
+
+// Next bib in a round's own series. On the second run new entries jump to the
+// offset and existing bibs never move, which is what the dashboard promises.
+async function nextBib(env, code) {
+  const cfg = await one(env, `SELECT bib_start, bib_offset, bib_run FROM race_config WHERE race_code = ?`, [code]);
+  if (!cfg) return null;
+  const base = cfg.bib_run === 2 ? cfg.bib_offset : cfg.bib_start;
+  const top = await one(env, `SELECT MAX(bib) AS m FROM starts WHERE race_code = ? AND bib >= ?`, [code, base]);
+  let m = (top && top.m) ? top.m : 0;
+  // 009 (2026-11-02-a): a number taken out of this race by a move is never
+  // handed out again. bib_high is the highest number ever moved out. The
+  // column is added by the dashboard; until it exists this quietly does
+  // nothing, so registration can never be stopped by it.
+  try {
+    const h = await one(env, `SELECT bib_high FROM race_config WHERE race_code = ?`, [code]);
+    if (h && h.bib_high != null && h.bib_high >= base && h.bib_high > m) m = h.bib_high;
+  } catch (_) { /* column not there yet */ }
+  return m ? m + 1 : base;
+}
+
+
+// ── BIB CODES (009, 2026-11-04-a) ───────────────────────────────────────────
+// One five-letter code per race number, 1001 to 2500, in order: the first five
+// letters belong to 1001, the next five to 1002, and so on. Supplied by Freddo
+// on 4 November 2026. They are copied into the D1 table bib_codes, which is
+// what the exports and the MYLAPS timing and photos module read. This list is
+// only the seed: if a code ever needs changing, change it in D1.
+const BIB_CODES = [
+  'PEWHRXKJWCHNECMNCRCMRCUKUWXCHUUNMPHJCRPNPXWMRKMNJMEMWNMPKMXCJPREPXUPNENXUWUURJUKMRUREJRUMJKRHNKXJWPK',
+  'XWKJMUNPRUXHRENKNERJJUPNWXRWNKXCMHUKXPKENPNKRHPHREUPRKXEWXJWEUMJPRJCRMPNKRNNWHXJHXJWEXWMUCXHNPHUWXMC',
+  'JPEHNUCHEWJKUKREPWJUCRKMJWJRJNHNKHMUJXHJNWMUHKJRKUWNMWXHXNEKCWNMNJEXREHEKMJCRUKUCEHEPKHEXNJRKCMNRXWK',
+  'PXCPRHRKREWKWXMURUPUXKMXRWMWRXXCJKPJXWRMCJHRXJEJEPEMRJPHMKNJKJEKXUKEHRKRMWMWMWPWNPKJPUCPKWCUWUMRMHUC',
+  'WNHWECHNHXNKUWRCEWMNWMUEHPNWECNPHNPUMCPUCHJPJJCMCPPWRJKCUHNHMWENPCWMEREMNCPXENHUWKHRWNMEKERCWPKPUEKU',
+  'WEUHPUKURCEWUNXHURJPPRCWRJWPHPPRNKUKUMKNKCRJWWUXMHRXNWRHMJMWMWMEUWNMPRUXHKNJUPWEKHJHKRMUCHUXWHCMJEMX',
+  'NXWEKREHNKMCXJNWHRUWHKHKCREWKRRWPJXRUEJXERWXNWNWHEPWJNXNXPNEEUNKHWKRNRKNMNENKMRXKUENPUWHWKUJNWCNUXHK',
+  'NRJMHCUCJUCWKUMXRHNXXJWEWJKMXMCJWCPHXCNCCHUECUEJXKKHWRJHKHWKRMXMJCWEKCXHPWXKJCPRUMNMCKHNUKKJCRWRNUEC',
+  'HCWHMJKWUMXJNPJRJPEJUXHWCEMPCEJXMJUEXJCMPKRWJMRXERPWPRNPWUPKHXRKNKRCNRJPCJCCJWXNUCPJNXKPERJPERCHJXNH',
+  'EJHUHKNUXJNUJHPMKJWKJUJKJCUJNMRWKXKXCECWJRNCHXJXHMMRKWCHNKPWKENHRJXNENKMPKJHEWCRKRWKRHJMRKKNUHNJXUHJ',
+  'JHJWJKRHRNCNMECJXUWPCRCHXPUWKCCXWECJPEUMXPCEJRMPJNEKNHKRPNCJMRWMREJHMNCUXWMUWEXUJCHRNHWXCKNKXKPPEMRM',
+  'RMWKPCEXNEUNPHWUMJXHWHJUXKXMKURJXUNEJPCRNWNKXWKRJHNCWCXMJEUPKWCUCWPKWEJUCMKXCMJECRMXCNWKHCJCNHKXCWCN',
+  'XEWNRWHXJNMHPENCNEKUHMNKWXNCPJJXKCPKREMERPEXNNEKMXPRPEHEJKHWUXEJEPNPKMNUJXUJPCNKNCJEPMJUCUJHRXJJHEUJ',
+  'PJHCMPREKRENWRURUWXKPJCHJXWMPKEUMNEHMPMHRCPKHXJPHUERUPKKRXJXKUMWCMKPWXKJHUCNHCKMUJMWNREKXJCEXRUPCKJX',
+  'KMNREWUXKUUEUNMWKMNMHXMJEHMXKMPXJCXPNJWKJXKPHXPXCPEUNWRRKWRKRPCEHKPXPWKCRPHNMUWHCMCEXXKRNPJERHWNJCXW',
+  'REMRKKREWKUCHPKPUREUXWUJPEJNEKNRMNEJEPCEEXWKUJKCWXJKCKMEHWJXHRKCHHUNRKCMREPXUKWEMCPUKCXWKHRHNJCXHPNP',
+  'MNPWECXNJWRKPWPUEHPCMEWUWPWUWNNCPCEUCUREKPMCEMJEPEUWEPCJUWJUPRCJENMXHJHUHPERPHRPHUHEMXWPUWNPHMNKPWPK',
+  'NUENMKXWMCECXEXWPXMUWPXCRWUWJNCKJCEHCKMNEMNJWUKUMRNKUNMCHXEHNRURCHCNKHPXMPUWEPEMMJXUWCNKMCXKPKEPCMPW',
+  'RKPCWXKNWEUMKPHRJKHJNMWEMWNRHPNKJKXNPUCPHWREPEHPJEWKHKMHCERJXJWRMKRHXRJUPKPNEMUEEUWPWMWMNRRUXWREXRMX',
+  'XNCJPUKWUKUEKNHXCUHCUPWJECRJHRMNUPWWMJXRNJCNMJKHPKWMKNPRCNURUWJRMRUWCMXRKMUNCKUEWRMXJXERPKJRWXMXUXMU',
+  'WJWEXJKHWNMUPHUWMUNWEKHEXNJEMWJPHXKHNEJPXKWCMRKJMWCEMHRNCXEKRPEHCUNRUJCKWMXXMCPNRHPHNHKHJRPUPUCJRENK',
+  'HKMWUJUJHEPUPMURKRUMWXWMNCPUPXJCNJUKCEJMNPNWJMNWMNXJMHKCRCEPJWJMHNUNJNWXHMENKCXNCPWPWECHPNWMJNKCMNCR',
+  'XRKEWXWPJRKXKUPPCHXUUWHUWPENMPXRJNEERUXPRKRNWWNHUMEREXWNXHWPWJXJKRWERNPNJKCWMHCPRWPRMPXPUPRUCXUPHKUH',
+  'MRECMWXWRWRXWPWJCKJKUMXEUKRWEKNWMPREWXKEPRXHWXNRHNJEJCNCRNCMMPKWKKCJUCHUPEJEHMHKCNRCJHNEURCKPMEKJUPC',
+  'XRMKNHPJRUHXHJUWRNPHCMHKXCEUCJXNJNXUEMRXWJXEHRKHKNWXUKNNRKPRKHNEUJWPXUCXRCMEMKUEEMCPKPMPRUCRWXPCKWEM',
+  'CWUHRWHXKWPHPXUPKNKXMNECHJUXNEWUWPEPRCHURUREJUJENUNMERKXUHJCWUENUNHPCKEHXRXNHKNREXUCXPMERHEWECMJURJW',
+  'UMJRJJWHCPECEWMXKEJXHKWJUKPUPMJEKPMHEKNUCKECPUCJHUCJCMCXMEWJKJUCHHWEMREPCHUNXPURWCJKRHRMXPXKEUCRXHPH',
+  'CWHCWWMUWEPRXMCHPXWERWRHMXWCHNERKCNEJCMXJKWCUJRMKHEHRXUEPRNUNMWJNUMXMPMHWREJKRNKMPJPCCPWHMXWUCMEWJEC',
+  'MNCKHHRECPPCHPCMUNPJREHUEPNMNWPUHEJPRPNWUWNPMXERKJPJXNCWKCPEWCKWKWPRNMRMEJPNERKMKUHEKECJPRHRUPJMJMUR',
+  'KRWHPUJHKHJCNKMUCPRJKERHNNRPWJCRUCWCRHCUJPXCKWUJHKCKNJHNMHNMMREMCCXCRMWPMJWJXRKRERUNHMEHPRCERKEUJXUE',
+  'WECNPCWRXWHPUCXPUNREHPNMEJWMCMPUKMCEKMNUKUCPHHENJPPNCPKPNKPMNKWRNJKWHNRECKNEKPXKERXHKNUCJPHNCPREJEPM',
+  'XHKXRNXWCHNWXJHPRNHJXHKHJHKUPWURWPJHRXCWJENUXXKJHMMPCNEJURHCNJRPHWCNKWWJCMJCPWUKJEMNWKWMJKUJHJEJPCUE',
+  'EURCRERCRUJNEHCXCRCJNJMKWHXURKEMPRWCHRXHXNPRNNRHKEJXNMCREHWPXPUCHWJNHXUHWPUUKXHXJRJNWPHRHEXPXKEPRJRM',
+  'HWRCNKERJKENEHERXREWRWUEREPENXUEUHUUEMPWCXJPUXCPMUWMXUWXPKWCENXMKMNWNPRKJPCENEUCPUKCMJMREMMXEPHHKPNW',
+  'WNXPWJMRXHUHNHPXPHXPRUEXPWRMJKXMEKRJMKJXEKEJRHKPWEUMXNREWUMWMEUHCWKHNPKJWEHCWXUCJHJNXWJRXHEMRCMPKRJM',
+  'PMNHKHRXHJPCMCJMKNXNRECUKJWUNWHRXMHRXUWEMWHUNKMRHMJUJPKWKMPNRMRXRJXURNKRXCRMWMWCWKHJUHPRKWJWRXPKNMWH',
+  'MCHENJKCXCUJHWRMWXUMEXWHJMNHMEXNCWHMJHKEWUNWCWHRKCEUKMNWJRNCKWNHCEMEPWMRUNXWNJEMCNHRWPMWNXUNRKHCWKHN',
+  'NCRWHJMWPMRNCERXHPRWECHNMWMNECNWRNXENMWPRJWRPKNMRUXHXWJWEMKCNHXCPXPCMNUEURPCUHPKMNEPCRUKPEMEMECMPHNR',
+  'PWERPPCNKCEXEHKHXKMCUWNCWJHXPRWUEKEJWREWEXUKHCNEHJECHMKHEPHUJNPCNNCEUKKHWCKWHPXEMHCPWXWKHPPJNWNKUEWX',
+  'NWRUNNKXPXRCUPMHWXRJMCKNMUXUWNKXRHKJMNPURPNRXUNUCKUPRPJNJHKCCKNEUWKUMJRHMPENJUMPWREWCRHCXWCKXKUJUJXP',
+  'RKCENXCMECJKHUCWRXMWWMPWJHJWPCWHNPKEXJXKKRKPXWCWJWRUKRJWJENPUEXCUNCWUJERKHXXCPKJPKNURRPWCKWKJEHCWCNR',
+  'KJEHWRXRCRWJUHUHUHNCPNMCUCUCNPWEWNWNEJHMCENHJURKNCNKNHXPMCXEHJHKURXJNKMHPWHHKNCWMXWCKPKUCWHEHRCRWKEN',
+  'RMUWJCWPJPCRPUJUERXHMUJEMHRUWHXUCRXNHUKRMKXCHKHXMHXJUMHJUCWREPMEMJURCPXHXEKHEHXJWJMJHWEPWURCJHRJNXNK',
+  'PCJMCEUPWJUCEXKJXHXJXCPXPPMCEUJUEKREPHPUXNHXERNMNRCNUPHMNCJEJXCEPHEHJKHPREMNXRMKNKEUHPUWJRUEJMCPEUJP',
+  'EXRJNENRMNEXHXUJPEWECUHRMMEUNUEXMPWMCKRPUXKRHECPCNJCURJEUMHWEMNUXXCUNURHNXRKHNMPRHXJPXRURPXMPHNNRECK',
+  'RMHKJHKCPNMKNCPCEHWKNMCNWRWEHJJRUHCMJPEKJCKNWRCKERHECHXMJHNURWNEKPCNHXJECMUMERUKHXKNEKNWHMMPWCPCWUCK',
+  'MJRJXXWXNKJMJMCKJRUEPKXPWEMWCXHJNUHPJKMKWUXWPPHUMREPMUPRUMWPXKUPUNRPJMJUXUREXRHRUXRKPEHRKRNMKEKNXENJ',
+  'KPUEXCXJHXHNXCPHKCNMJWJNKNJMJNEHJUPJRKHWRCJMXWUKHPMPKRHNEPUXEUPNXXNXUHCUKUKJREKUUHMXWXWJMNPJUHKNUEMK',
+  'RUCPCHXPWNMPREHXNJUNKMUHCXUKXJCWHEXKRPNEXJRUNWUERKRURUHWMEPEWRKJCJEJNJPENCJENRWXNHJPNCKMRMRXHJWRXKHK',
+  'XKCPCHKEUNJEKEXEWPJNHXPHEJUWKMKXJCJPXWRCKUEPRCXKMHNPNHPKURHRWHMCHNEXRPJRCNCWPENJMEMWRMPHWCXPRNKECKCH',
+  'UWCJEUPNKERWJWEHKRWMEJUNUEUKEJPNWUJJNCHNRCHJKMWCNUMRXMJRMHRMRHCWRWKREURMWMRJPXNCHWPNRCPJCWRWHKMKJXKE',
+  'NCKRNMPUHEKPXEUNXCKNHWMNXPUMCXMCMKRHKECHPJXUPKHJWXNKJENCXPKMEUEPEXJMRWPEKCHNKRCKRWNCHNHWNWHCUCUJREHJ',
+  'UMKERJHRJKHUCKJUNPJPMJUXJXHXPCMJWHMWMPJMWNWUCJRMJEHNHRMWECMNMNJHEXEXNJXJRPCCHCHCCKJHKREUEMJUNUECUEPJ',
+  'PWNWUEPMHRRJXRECHEHKHXKHWRUNCUJMNRHXEKXCRKWHCHWKCXPHEPENEWPJRKXRWUENPUENJRXXEURCRMCUHXRXRCNHMUWREWEK',
+  'HRNJHRHPXJPXPJNJNXCWRNWCWNHRKUKUWEXHKNKUKEXMNXUNKMHWXHRKCHJRHUPHKUKRWNWEKMPCMCXRNUJMWPMHWPHPHXUNPEWP',
+  'HPXJKRJECJJMRHRCMRCNXRMWCUXKNJJCHJCJHPWPCKHXWKMHRWNXNEJHKCECNJNWPXURUJNRXEPEHNRUCJNUPENMCWUNMERCWNUH',
+  'HCWEUNJHRHRXKXCRWJXJKMHXCJWEJNPMXUCKHKPCPXHJXCKWKWURXRPJNHECPJNUCEWRKUKJPUPNXCJHUWXKXJHJHPUNKEHCXJKC',
+  'WPCKNCWHRNWXJNHCKNHMKCURXHPMJHHXJMRUCHMUEKEHXKNRUCJUHCNERUHEPEKPCHMUWNUHRKNJWEUPRWJEHHCKCEPNCJXKNKUH',
+  'WECRWMJHRKMHNXCPREWJXWUHWUPEPWHMEKHHKRERRKPEXRERXWPKMUHKXKMXECWUPJRKWHNJXKXUKMXKEJECWUKWNRJNPNJPKCRH',
+  'JRCEMNMKWJMHRUJUJCXJJUMCKPRWJUPUPHEUCJPNPHWRXPHMKXMRWCURUNMRKNKCEPNMEHREUHRMWKUCHJUCKPJPEUEPRPHJUEMW',
+  'PCNUWCMCJCEWEMCPMXCRWUXCWNJXURWUNCJJUWCENCKEXPHNUJRWNMWCPHMJHPWUEHCXMEWMKPRCJCXKCHMNRWUPXMJPRJRRCMNP',
+  'WXUMPNPEPMXUXWNRNCUXHJRPNUJKEKWPHEXNURWERCWJXUHKMCNMCXJMHCHMEXUPNMCEMREMNHCXREUHCJRCUHPHUNNHUXUNECNX',
+  'PKJPEXPKUKXURPNJREWPUWXNEHWCXRCRWNHUJMUCNPJEHPJEUMWNPKHEHMRWCWRWRJPUMNHJNWXHMXJUKPHMRWCUNHEWRJCKPMNP',
+  'RUJHMRCXNRHPMHMCHEMNEKXEWJKXUXMKNKEXWHCXJXRHPNKWHJEPCMKXJXKNCXJEPEXUECNKMJHMKWECRKUEWKCEKRHXNPCWEHXP',
+  'EUHCPRHUWCCEPCUNHXERJMWCWXRNEPUNURJRCKWMJXPWRJXPJENHUPCJNMPKWRXEKNXUEMUPRWHECPRHXNRMRPWRCUCKMWNERNXH',
+  'UWNEXUPWCXRJMCURUXECMPXUHXNCURKRNEJHKPKPXWPEPHXWUWJKECMRMHJXEUWXENWMNPHJMNUNMHPNXNENMRWHRWXPHRMEXKXP',
+  'CJUPKKJEXKWJRCKUCMHXUEHUNPURMPHJCJHHEUKUMRPXHRUEUCPHEJNNHXKEKMKXKXJRJMNKMXEWXMXHNHUCHRUPHCJHJEKHJNHK',
+  'HWPKNCMUHKJXJMXEJMXWRHUCJKHKMWERXCENMJKMHNCJUCXNMJEUKCERHXMCEPEXURCPECMENCHHCPCHHUEXEXJRNXKEHNRJECPK',
+  'EMWRPHUPKMRKPXRPCRPECHWPMENRXCECNMPPRWUHHEPCXMUXJHJERWHCXMUMCNUERUMKCPWUPKCWCXHKJMNEPUNHXRUCPEMNENRC',
+  'MKHNCNUHJHERECXCHRPEWUHPNKUXUMEHCPUJXPRPECHCXMXJPRRWHWXPRMRJKXUHXCUCXCUEKCRUHJXJWPHMHWUCXJNRERJWKHPR',
+  'XHKUEMHWCHCRNURKWRNEXNJCHWPWPCHERKRKUWRNHRPNJPRCKHWPRWRWRXNXERJNXCWUWUMRXJWNXMUXXMPUMEKWUNCUWHNJKCJU',
+  'KCUJHMKNPHRHRMJXPRJCEJHKMHNERUWRPJUPNWMKJMHREHRCXJMXMEWHCPMWXUMCPHKRHCCHJMCKWXJMKJUXUHXUERRNJMCUMPUJ',
+  'MECXHUCWNWHWJHCCMRKCMXMCRMNXENCPUNWPNRCMCHNEPHNEHWEJWMECHKCRRNXNWEXJURWHEJKJECUCRCJCKUPHWUJUNCWRPHCX',
+  'MUMHKCMCRNJKEPJEPRHCRNKPKPHRUCJRWEPRNXKPECUWHNWXCJJERENMNJNHCPRHEJRJMRKXPERPURUKHJPNEMEPXPHCREWCJCRU',
+  'HPXUMNCNJWRXNPNWCUXPXNCXKPMRUJHMXWXKXNEHEXNUWJRUWMUKWMPXUNUHRMJECENRPRMJPCHJWUMREKPNEJPHPJHPKMUWMRKJ',
+].join('');
+const BIB_CODE_FIRST = 1001;
+
+let BIB_CODES_READY = false;
+async function ensureBibCodes(env) {
+  if (BIB_CODES_READY || !env.DB) return;
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS bib_codes (bib INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE)`).run();
+  const have = await env.DB.prepare(`SELECT COUNT(*) AS n FROM bib_codes`).first();
+  const want = BIB_CODES.length / 5;
+  if (!have || Number(have.n) < want) {
+    // One statement, values written in: D1 allows only 100 bound values per
+    // query, and these are our own letters and numbers, nothing typed by anyone.
+    const values = [];
+    for (let i = 0; i < want; i++) values.push('(' + (BIB_CODE_FIRST + i) + ",'" + BIB_CODES.slice(i * 5, i * 5 + 5) + "')");
+    await env.DB.prepare('INSERT OR IGNORE INTO bib_codes (bib, code) VALUES ' + values.join(',')).run();
+  }
+  BIB_CODES_READY = true;
+}
+// Never lets a missing table stop an export: worst case the CODE column is blank.
+async function bibCodesSafe(env) { try { await ensureBibCodes(env); return true; } catch (_) { return false; } }
+
+// ── PROMO CODES ─────────────────────────────────────────────────────────────
+async function validateCode(env, codeStr) {
+  const code = clean(codeStr, 40).toUpperCase();
+  if (!code) return { ok: false, reason: 'not_found' };
+  const c = await one(env, `SELECT * FROM promo_codes WHERE code = ?`, [code]);
+  if (!c) return { ok: false, reason: 'not_found' };
+  if (!c.active) return { ok: false, reason: 'inactive' };
+  if (c.expires_at && c.expires_at < nowTs()) return { ok: false, reason: 'expired' };
+  if (c.max_uses != null && c.used >= c.max_uses) return { ok: false, reason: 'exhausted' };
+  // priceOrder() expects percent as a number and fixed as DOLLARS.
+  return { ok: true, code: c.code, type: c.type, value: c.type === 'fixed' ? dollars(c.value) : c.value };
+}
+
+// ── THE EXCEL PULL ──────────────────────────────────────────────────────────
+// Excel's Get Data > From Web cannot send a header without a custom connector,
+// so the credential travels in the URL. Anyone holding that URL holds every
+// entrant's name, email and mobile — it ends up saved inside the workbook and in
+// the history of any browser it was tested in. One token, held by the race
+// office, rotated after the event. &pii=0 drops email and phone, which is what
+// anything going to a volunteer or a timing contractor should use.
+function csvEscape(v) { return '"' + String(v == null ? '' : v).split('"').join('""') + '"'; }
+function toCsv(header, rows) {
+  // A UTF-8 BOM on the front or Excel turns every accented name into mojibake.
+  return '\uFEFF' + [header.map(csvEscape).join(',')]
+    .concat(rows.map((r) => r.map(csvEscape).join(','))).join('\r\n');
+}
+
+async function exportRows(env, url) {
+  const view = clean(url.searchParams.get('view'), 20) || 'startlist';
+  const race = clean(url.searchParams.get('race'), 4).toUpperCase();
+  const withTest = url.searchParams.get('include_test') === '1';
+  const withPii = url.searchParams.get('pii') !== '0';
+
+  if (view === 'orders') {
+    const rows = await all(env,
+      `SELECT o.*,
+              (SELECT COUNT(*) FROM entries e WHERE e.payment_ref = o.payment_ref) AS people,
+              (SELECT COUNT(*) FROM starts s JOIN entries e2 ON e2.id = s.entry_id
+                WHERE e2.payment_ref = o.payment_ref) AS starts
+         FROM orders o WHERE (? = 1 OR o.method = 'card') ORDER BY o.created_at DESC`, [withTest ? 1 : 0]);
+    return {
+      header: ['PAYMENT REF', 'ORDER', 'METHOD', 'BUYER EMAIL', 'PEOPLE', 'STARTS', 'GOODS',
+        'DISCOUNT', 'CARD FEE', 'AMOUNT', 'CURRENCY', 'PROMO', 'ORDERED', 'NOTES'],
+      rows: rows.map((o) => [o.payment_ref, o.order_label, o.method, withPii ? o.buyer_email : '',
+        o.people, o.starts, dollars(o.goods_cents), dollars(o.discount_cents),
+        dollars(o.fee_cents), dollars(o.amount_cents), o.currency, o.promo_code || '',
+        sydney(o.ordered_at, true), o.notes || '']),
+      name: 'run21syd-orders',
+    };
+  }
+
+  const codesOk = await bibCodesSafe(env);
+  const rows = await all(env,
+    `SELECT v.*${codesOk ? ', bc.code AS bib_code' : ''} FROM v_rows v
+      ${codesOk ? 'LEFT JOIN bib_codes bc ON bc.bib = v.bib' : ''}
+      WHERE v.status = 'active' AND (? = '' OR v.race_code = ?) AND (? = 1 OR v.method = 'card')
+      ORDER BY v.race_code, v.bib`, [race, race, withTest ? 1 : 0]);
+
+  const header = ['RACE', 'RACE DAY', 'BIB', 'CODE', 'FIRST NAME', 'LAST NAME', 'DISTANCE', 'WAVE',
+    'GENDER', 'AGE GROUP', 'PASS', 'PROTECTION']
+    .concat(withPii ? ['EMAIL', 'MOBILE'] : [])
+    .concat(['ORDER', 'METHOD', 'PAID', 'ENTERED']);
+
+  return {
+    header,
+    rows: rows.map((r) => [
+      r.race_name, r.race_date, r.bib, r.bib_code || '', r.fname, r.lname,
+      (distFor(r.distance) || {}).label || r.distance,
+      r.wave || '', r.gender || '', r.age_group || '',
+      passLabel(r.pass), r.protection,
+    ].concat(withPii ? [r.email || '', r.phone_e164 || ''] : [])
+     .concat([r.order_label || '', r.method, dollars(r.amount_cents), sydney(r.ordered_at, true)])),
+    name: 'run21syd-startlist' + (race ? '-' + race.toLowerCase() : ''),
+  };
+}
+
+// ── THE TIMER PULL (2026-11-09-b) ───────────────────────────────────────────
+// The My Lappy timer reads a bare JSON list, one object per starter, with these
+// exact keys. Race 1 and Race 2 are separate timers, so race= is required: with
+// no race, nothing is sent rather than both days mixed together. Card and comp
+// orders (a comp runner still runs), never test ones. No email, no phone.
+async function timerRows(env, url) {
+  const race = clean(url.searchParams.get('race'), 4).toUpperCase();
+  if (!race) return [];
+  const rows = await all(env,
+    `SELECT v.bib, v.distance, v.wave, v.fname, v.lname, v.gender, v.age_group, c.code FROM v_rows v
+      LEFT JOIN bib_codes c ON c.bib = v.bib
+      WHERE v.status = 'active' AND v.race_code = ? AND v.method IN ('card', 'comp') AND v.bib IS NOT NULL
+      ORDER BY v.bib`, [race]);
+  return rows.map((r) => ({
+    'Race number': r.bib,
+    'Distance': (distFor(r.distance) || {}).label || r.distance,
+    'Start': r.wave || '',
+    'First name': r.fname || '',
+    'Last name': r.lname || '',
+    'Gender': r.gender || '',
+    'Age group': r.age_group || '',
+    'Status': 'ACTIVE',
+    'Code': r.code || '',
+  }));
+}
+
+// ── PUBLIC LOOKUP ───────────────────────────────────────────────────────────
+// The Smith Rule: name, race, distance, wave, bib. No email, no phone, and NO
+// ORDER NUMBER — that was pulled in August 2026. Do not put it back.
+async function lookup(env, q) {
+  const term = clean(q, 60);
+  if (!term) return { ok: false, error: 'Type a name.' };
+  const like = '%' + term.toLowerCase() + '%';
+  const rows = await all(env,
+    `SELECT * FROM v_rows
+      WHERE status = 'active'
+        AND (LOWER(lname) LIKE ? OR LOWER(fname) LIKE ? OR CAST(bib AS TEXT) = ?)
+      ORDER BY race_code, bib LIMIT 60`, [like, like, term]);
+  return {
+    ok: true,
+    results: rows.map((r) => ({
+      bib: r.bib, fname: r.fname, lname: r.lname,
+      raceName: r.race_name, raceDate: (raceFor(r.race_code) || {}).date || r.race_date,
+      distance: (distFor(r.distance) || {}).label || r.distance, wave: r.wave || '',
+    })),
+  };
+}
+
+// ── MANAGE MY REGISTRATION ──────────────────────────────────────────────────
+// WE NEVER CONFIRM OR DENY that an address is registered — the same sentence
+// comes back either way, so this cannot be used to find out who is entered.
+async function manageRequest(env, identifier) {
+  const said = 'If that order number or email address is registered, we have emailed a link to the address on the entry.';
+  const v = clean(identifier, 120).toLowerCase();
+  if (!v) return { ok: false, error: 'Type the email address you entered with, or your order number.' };
+  const hit = await one(env,
+    `SELECT e.email FROM entries e LEFT JOIN orders o ON o.payment_ref = e.payment_ref
+      WHERE LOWER(e.email) = ? OR LOWER(o.order_label) = ? OR LOWER(o.payment_ref) = ? LIMIT 1`, [v, v, v]);
+  if (!hit) return { ok: true, message: said };
+  const token = crypto.randomUUID().replace(/-/g, '');
+  await runSql(env, `INSERT INTO manage_links (token, email, created_at, expires_at) VALUES (?,?,?,?)`,
+    [token, hit.email, nowTs(), nowTs() + (60 * 60 * 24 * 200)]);
+  // SENDING THE EMAIL IS NOT WIRED UP — a Worker needs an outbound provider.
+  // The link is minted and stored; nothing goes out yet.
+  return { ok: true, message: said, token };
+}
+
+async function manageLoad(env, link) {
+  const t = clean(link, 64);
+  const l = t ? await one(env, `SELECT * FROM manage_links WHERE token = ?`, [t]) : null;
+  if (!l || (l.expires_at && l.expires_at < nowTs()))
+    return { ok: false, error: 'That link is not valid any more. Ask for a new one below.' };
+  await runSql(env, `UPDATE manage_links SET last_used_at = ? WHERE token = ?`, [nowTs(), t]);
+  const rows = await all(env,
+    `SELECT * FROM v_rows WHERE LOWER(email) = ? AND status = 'active' ORDER BY race_code`, [l.email]);
+  if (!rows.length) return { ok: false, error: 'There are no entries on that link any more.' };
+  const today = sydneyToday();
+  return {
+    ok: true,
+    name: rows[0].fname + ' ' + rows[0].lname,
+    order: rows[0].order_label || rows[0].payment_ref,
+    entries: rows.map((r) => {
+      const d = distFor(r.distance) || {};
+      const closed = r.race_date <= today;
+      const down = DISTANCES.filter((x) => x.km < (d.km || 0));
+      return {
+        race: r.race_code, raceName: r.race_name,
+        raceDate: (raceFor(r.race_code) || {}).date || r.race_date,
+        bib: r.bib, distance: d.label || r.distance, wave: r.wave || '',
+        pass: passLabel(r.pass), closed,
+        canChangeWave: !closed && (WAVES[r.distance] || []).length > 1,
+        waves: WAVES[r.distance] || [],
+        canChangeDistance: !closed && down.length > 0,
+        downTo: down.map((x) => ({ id: x.id, label: x.label })),
+      };
+    }),
+  };
+}
+
+async function manageChange(env, b) {
+  const t = clean(b.link, 64);
+  const l = t ? await one(env, `SELECT * FROM manage_links WHERE token = ?`, [t]) : null;
+  if (!l || (l.expires_at && l.expires_at < nowTs()))
+    return { ok: false, error: 'That link is not valid any more.' };
+  const row = await one(env,
+    `SELECT * FROM v_rows WHERE race_code = ? AND bib = ? AND LOWER(email) = ?`,
+    [clean(b.race, 4), Number(clean(b.bib, 12)) || -1, l.email]);
+  if (!row) return { ok: false, error: 'That entry is not on this link.' };
+  if (row.race_date <= sydneyToday())
+    return { ok: false, error: 'That race has been and gone — changes are closed.' };
+
+  const wave = clean(b.wave, 10);
+  if (wave) {
+    if ((WAVES[row.distance] || []).filter((w) => w.wave === wave).length === 0)
+      return { ok: false, error: 'That is not a start wave in the ' + row.distance + ' KM.' };
+    await runSql(env, `UPDATE starts SET wave = ?, updated_at = ? WHERE id = ?`, [wave, nowTs(), row.start_id]);
+    await logChange(env, 'entrant', row, 'wave', row.wave, wave, '');
+    return { ok: true, message: 'Your start wave is now ' + wave + '. You keep bib ' + row.bib + '.' };
+  }
+
+  // DOWN ONLY, and free. Moving up costs money and is a race-office job.
+  const to = clean(b.raceId, 4);
+  if (to) {
+    const from = distFor(row.distance), tgt = distFor(to);
+    if (!tgt) return { ok: false, error: 'That distance does not exist.' };
+    if (!from || tgt.km >= from.km)
+      return { ok: false, error: 'You can only move down a distance here. To move up, email the race office.' };
+    const newWave = (WAVES[to] || [])[0];
+    await runSql(env, `UPDATE starts SET distance = ?, wave = ?, updated_at = ? WHERE id = ?`,
+      [to, newWave ? newWave.wave : null, nowTs(), row.start_id]);
+    await logChange(env, 'entrant', row, 'distance', from.label, tgt.label, '');
+    return { ok: true, message: 'You are now in the ' + tgt.label + ' and you keep bib ' + row.bib +
+             (newWave ? '. Your start is ' + newWave.wave + '.' : '.') };
+  }
+  return { ok: false, error: 'Nothing to change.' };
+}
+
+async function logChange(env, actor, row, what, from, to, detail) {
+  await runSql(env,
+    `INSERT INTO changelog (at, actor, start_id, entry_id, race_code, bib, what, from_value, to_value, detail)
+     VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    [nowTs(), actor, row ? row.start_id : null, row ? row.entry_id : null,
+     row ? row.race_code : null, row ? row.bib : null,
+     what, from == null ? null : String(from), to == null ? null : String(to), detail || null]);
+}
+
+// ── DASHBOARD ───────────────────────────────────────────────────────────────
+// Every shape below is what the dashboard in this same file already expects.
+async function dashSummary(env) {
+  const s = await one(env,
+    `SELECT (SELECT COUNT(*) FROM starts WHERE status='active') AS starts,
+            (SELECT COUNT(*) FROM entries) AS people,
+            (SELECT COUNT(*) FROM entries WHERE pass='1') AS singles,
+            (SELECT COUNT(*) FROM entries WHERE pass='2') AS twos`);
+  const rec = await one(env,
+    `SELECT (SELECT COUNT(*) FROM entries WHERE created_at >= ?) AS today,
+            (SELECT COUNT(*) FROM entries WHERE created_at >= ?) AS last7`,
+    [sydneyDayStart(0), sydneyDayStart(7)]);
+
+  const breakdown = [];
+  for (const r of RACES) {
+    const items = [];
+    for (const d of DISTANCES) {
+      const c = await one(env,
+        `SELECT COUNT(*) AS n FROM starts WHERE race_code = ? AND distance = ? AND status='active'`, [r.code, d.id]);
+      items.push({ label: d.label, count: (c && c.n) || 0 });
+    }
+    const tot = await one(env, `SELECT COUNT(*) AS n FROM starts WHERE race_code = ? AND status='active'`, [r.code]);
+    breakdown.push({ name: r.name, date: r.date, items, starts: (tot && tot.n) || 0 });
+  }
+
+  const recent = await all(env, `SELECT * FROM v_rows WHERE status='active' ORDER BY ordered_at DESC LIMIT 12`);
+  return {
+    ok: true,
+    // The "Raw file" button opens this. There is no sheet any more, so it opens
+    // the CSV export instead — same intent, one click, live data.
+    sheetUrl: '/api/export?token=' + encodeURIComponent(env.EXPORT_TOKEN || 'gina-bobina-ginabina'),
+    stats: { starts: s.starts, people: s.people, singles: s.singles, twos: s.twos,
+             today: rec.today, last7: rec.last7 },
+    breakdown,
+    recent: recent.map((r) => ({
+      fname: r.fname, lname: r.lname,
+      distance: (distFor(r.distance) || {}).label || r.distance,
+      pass: passLabel(r.pass), race: r.race_name, bib: r.bib,
+      when: sydney(r.ordered_at, true), amount: dollars(r.amount_cents), method: r.method,
+    })),
+  };
+}
+
+async function dashWaves(env, scope) {
+  const race = RACE_CODES.indexOf(clean(scope, 4)) !== -1 ? clean(scope, 4) : '';
+  const out = [];
+  for (const d of DISTANCES) {
+    const rows = await all(env,
+      `SELECT wave, COUNT(*) AS n FROM starts
+        WHERE distance = ? AND status='active' AND (? = '' OR race_code = ?)
+        GROUP BY wave ORDER BY wave`, [d.id, race, race]);
+    const listed = WAVES[d.id] || [];
+    const seen = {};
+    rows.forEach((r) => { seen[r.wave || ''] = r.n; });
+    const waves = listed.map((w) => ({ wave: w.wave, target: w.target, count: seen[w.wave] || 0, odd: false }));
+    // Anything not on the official list. Should be empty; if it is not,
+    // something wrote a wave nobody can start in.
+    rows.forEach((r) => {
+      if (listed.filter((w) => w.wave === r.wave).length === 0)
+        waves.push({ wave: r.wave || '(blank)', target: '', count: r.n, odd: true });
+    });
+    let total = 0; waves.forEach((w) => { total += w.count; });
+    out.push({ distance: d.label, total, waves });
+  }
+  return { ok: true, distances: out };
+}
+
+async function dashStartlist(env) {
+  const rows = await all(env, `SELECT * FROM v_rows WHERE status='active' ORDER BY race_code, bib`);
+  return { ok: true, list: rows.map((r) => ({
+    race: r.race_name, date: r.race_date, bib: r.bib,
+    name: r.fname + ' ' + r.lname,
+    distance: (distFor(r.distance) || {}).label || r.distance,
+    wave: r.wave || '', gender: r.gender || '', ageGroup: r.age_group || '',
+    pass: passLabel(r.pass),
+  })) };
+}
+
+async function dashMailchimp(env) {
+  // COMP AND TEST ROWS HAVE NO ADDRESS, because they never went through
+  // Shopify. Without this WHERE they all collapse into one blank-email row that
+  // gets pasted into Mailchimp and bounces.
+  const rows = await all(env,
+    `SELECT email, MIN(fname) AS fname, MIN(lname) AS lname, MIN(distance) AS distance, MIN(pass) AS pass
+       FROM entries WHERE email IS NOT NULL AND email <> ''
+      GROUP BY LOWER(email) ORDER BY lname`);
+  return { ok: true, list: rows.map((r) => ({
+    email: r.email, fname: r.fname, lname: r.lname,
+    distance: (distFor(r.distance) || {}).label || r.distance, pass: passLabel(r.pass),
+  })) };
+}
+
+async function dashExport(env) {
+  const codesOk = await bibCodesSafe(env);
+  const rows = await all(env, `SELECT v.*${codesOk ? ', bc.code AS bib_code' : ''} FROM v_rows v
+    ${codesOk ? 'LEFT JOIN bib_codes bc ON bc.bib = v.bib' : ''} ORDER BY v.race_code, v.bib`);
+  const TAB = String.fromCharCode(9), NL = String.fromCharCode(10);
+  const header = ['RACE', 'RACE DAY', 'BIB', 'CODE', 'FIRST NAME', 'LAST NAME', 'DISTANCE', 'WAVE', 'GENDER',
+    'AGE GROUP', 'PASS', 'PROTECTION', 'EMAIL', 'MOBILE', 'STATUS', 'ORDER', 'METHOD', 'PAID', 'ENTERED'];
+  const body = rows.map((r) => [
+    r.race_name, r.race_date, r.bib, r.bib_code || '', r.fname, r.lname,
+    (distFor(r.distance) || {}).label || r.distance, r.wave || '', r.gender || '', r.age_group || '',
+    passLabel(r.pass), r.protection, r.email || '', r.phone_e164 || '', r.status,
+    r.order_label || '', r.method, dollars(r.amount_cents), sydney(r.ordered_at, true),
+  ].map((c) => String(c == null ? '' : c).split(TAB).join(' ').split(NL).join(' ')).join(TAB));
+  return { ok: true, tsv: [header.join(TAB)].concat(body).join(NL) };
+}
+
+async function dashFind(env, q) {
+  const term = clean(q, 80).toLowerCase();
+  if (!term) return { ok: true, results: [] };
+  const like = '%' + term + '%';
+  const rows = await all(env,
+    `SELECT v.*, e.notes AS notes FROM v_rows v JOIN entries e ON e.id = v.entry_id
+      WHERE LOWER(v.fname) LIKE ? OR LOWER(v.lname) LIKE ? OR LOWER(v.email) LIKE ?
+         OR v.phone_e164 LIKE ? OR LOWER(v.order_label) LIKE ? OR CAST(v.bib AS TEXT) = ?
+      ORDER BY v.race_code, v.bib LIMIT 50`, [like, like, like, like, like, term]);
+  return { ok: true, results: rows.map((r) => ({
+    ref: String(r.start_id), race: r.race_code, raceName: r.race_name,
+    bib: r.bib, raceId: r.distance,
+    distance: (distFor(r.distance) || {}).label || r.distance,
+    wave: r.wave || '', fname: r.fname, lname: r.lname,
+    gender: r.gender || '', ageGroup: r.age_group || '',
+    email: r.email || '', phone: r.phone_e164 || '',
+    pass: passLabel(r.pass), passRaces: r.pass === '2' ? 'both races' : 'one race',
+    order: r.order_label || r.payment_ref,
+    status: r.status === 'withdrawn' ? 'WITHDRAWN' : '',
+    notes: r.notes || '',
+  })) };
+}
+
+// The race office can do everything the entrant can and more, including moving
+// somebody UP a distance. MONEY COLUMNS ARE NOT EDITABLE — a wrong charge is a
+// Shopify refund, not a cell edit.
+async function dashEdit(env, b) {
+  const row = await one(env, `SELECT * FROM v_rows WHERE start_id = ?`, [Number(clean(b.ref, 20)) || -1]);
+  if (!row) return { ok: false, error: 'Could not find that entry.' };
+  const u = b.updates || {};
+  const ts = nowTs();
+  const startCols = { BIB: 'bib', RACE_ID: 'distance', WAVE: 'wave' };
+  const entryCols = { FNAME: 'fname', LNAME: 'lname', GENDER: 'gender', AGEGROUP: 'age_group',
+    EMAIL: 'email', PHONE: 'phone_e164', NOTES: 'notes' };
+  const nowVal = { BIB: row.bib, RACE_ID: row.distance, WAVE: row.wave, FNAME: row.fname,
+    LNAME: row.lname, GENDER: row.gender, AGEGROUP: row.age_group, EMAIL: row.email,
+    PHONE: row.phone_e164, NOTES: row.notes };
+
+  for (const k of Object.keys(u)) {
+    const val = clean(u[k], 200);
+    if (String(nowVal[k] == null ? '' : nowVal[k]) === val) continue;
+    if (startCols[k]) {
+      if (k === 'BIB' && val) {
+        const clash = await one(env,
+          `SELECT id FROM starts WHERE race_code = ? AND bib = ? AND id <> ?`,
+          [row.race_code, Number(val) || -1, row.start_id]);
+        if (clash) return { ok: false, error: 'Bib ' + val + ' is already taken in ' + row.race_name + '.' };
+      }
+      await runSql(env, `UPDATE starts SET ${startCols[k]} = ?, updated_at = ? WHERE id = ?`,
+        [k === 'BIB' ? (Number(val) || null) : (val || null), ts, row.start_id]);
+    } else if (entryCols[k]) {
+      await runSql(env, `UPDATE entries SET ${entryCols[k]} = ?, updated_at = ? WHERE id = ?`,
+        [val || null, ts, row.entry_id]);
+    } else continue;
+    await logChange(env, OPERATOR_LABEL, row, k.toLowerCase(), nowVal[k], val, 'dashboard edit');
+  }
+  return { ok: true };
+}
+
+// The row STAYS, marked withdrawn. Other races on the same pass are untouched.
+async function dashWithdraw(env, b) {
+  const row = await one(env, `SELECT * FROM v_rows WHERE start_id = ?`, [Number(clean(b.ref, 20)) || -1]);
+  if (!row) return { ok: false, error: 'Could not find that entry.' };
+  await runSql(env,
+    `UPDATE starts SET status='withdrawn', withdrawn_at = ?, withdrawn_by = ?, updated_at = ? WHERE id = ?`,
+    [nowTs(), OPERATOR_LABEL, nowTs(), row.start_id]);
+  await logChange(env, OPERATOR_LABEL, row, 'withdraw', 'active', 'withdrawn', '');
+  return { ok: true, message: row.fname + ' ' + row.lname + ' is withdrawn from ' + row.race_name + '.' };
+}
+
+async function dashChanges(env, q) {
+  const term = clean(q, 80).toLowerCase();
+  const like = '%' + term + '%';
+  const rows = await all(env,
+    `SELECT c.*, e.fname, e.lname FROM changelog c LEFT JOIN entries e ON e.id = c.entry_id
+      WHERE ? = '' OR LOWER(e.fname) LIKE ? OR LOWER(e.lname) LIKE ? OR CAST(c.bib AS TEXT) = ?
+      ORDER BY c.at DESC LIMIT 200`, [term, like, like, term]);
+  return { ok: true, count: rows.length, list: rows.map((c) => ({
+    fname: c.fname || '', lname: c.lname || '', bib: c.bib || '',
+    race: (raceFor(c.race_code) || {}).name || c.race_code || '',
+    what: c.what, from: c.from_value || '', to: c.to_value || '',
+    when: sydney(c.at, true), by: c.actor,
+  })) };
+}
+
+async function dashBibStatus(env) {
+  const sheets = [];
+  for (const r of RACES) {
+    const cfg = await one(env, `SELECT * FROM race_config WHERE race_code = ?`, [r.code]);
+    const s = await one(env,
+      `SELECT COUNT(*) AS active, COUNT(bib) AS bibbed, MAX(bib) AS maxBib
+         FROM starts WHERE race_code = ? AND status='active'`, [r.code]);
+    // UNIQUE(race_code,bib) makes this list structurally impossible to fill. It
+    // stays because a report that can only be empty is still worth showing.
+    const dupes = await all(env,
+      `SELECT bib FROM starts WHERE race_code = ? AND bib IS NOT NULL
+        GROUP BY bib HAVING COUNT(*) > 1`, [r.code]);
+    sheets.push({
+      race: r.code, name: r.name, date: r.date,
+      active: s.active, bibbed: s.bibbed, maxBib: s.maxBib,
+      base: cfg ? (cfg.bib_run === 2 ? cfg.bib_offset : cfg.bib_start) : 0,
+      run: cfg ? cfg.bib_run : 1, dupes: dupes.map((d) => d.bib),
+    });
+  }
+  return { ok: true, sheets };
+}
+
+async function dashBibRenumber(env, code) {
+  const c = clean(code, 4).toUpperCase();
+  const cfg = await one(env, `SELECT * FROM race_config WHERE race_code = ?`, [c]);
+  if (!cfg) return { ok: false, error: 'No such race.' };
+  const rows = await all(env,
+    `SELECT s.id FROM starts s JOIN entries e ON e.id = s.entry_id
+      WHERE s.race_code = ? AND s.status='active' ORDER BY e.created_at, s.id`, [c]);
+  // Clear first. Renumbering in place trips UNIQUE on a number about to be
+  // vacated but not vacated yet.
+  await runSql(env, `UPDATE starts SET bib = NULL WHERE race_code = ?`, [c]);
+  try { await runSql(env, `UPDATE race_config SET bib_high = NULL WHERE race_code = ?`, [c]); } catch (_) { /* fine */ }
+  const base = cfg.bib_run === 2 ? cfg.bib_offset : cfg.bib_start;
+  let n = base;
+  for (const r of rows) {
+    await runSql(env, `UPDATE starts SET bib = ?, updated_at = ? WHERE id = ?`, [n, nowTs(), r.id]);
+    n++;
+  }
+  await logChange(env, OPERATOR_LABEL, null, 'bib', '', c + ' renumbered from ' + base, '');
+  return { ok: true, message: rows.length + ' bibs renumbered in ' + c + ' from ' + base + '.' };
+}
+
+async function dashBibRun(env, code, runNo) {
+  const c = clean(code, 4).toUpperCase();
+  const r = Number(runNo) === 2 ? 2 : 1;
+  await runSql(env, `UPDATE race_config SET bib_run = ? WHERE race_code = ?`, [r, c]);
+  await logChange(env, OPERATOR_LABEL, null, 'bib', '', c + ' bib run ' + r, '');
+  return { ok: true, message: c + ' is now on run ' + r + '. Existing bibs are untouched.' };
+}
+
+async function dashBibClear(env, code) {
+  const c = clean(code, 4).toUpperCase();
+  const res = await runSql(env, `UPDATE starts SET bib = NULL, updated_at = ? WHERE race_code = ?`, [nowTs(), c]);
+  try { await runSql(env, `UPDATE race_config SET bib_high = NULL WHERE race_code = ?`, [c]); } catch (_) { /* fine */ }
+  await logChange(env, OPERATOR_LABEL, null, 'bib', '', c + ' cleared', '');
+  return { ok: true, message: 'Cleared ' + res.meta.changes + ' bibs in ' + c + '.' };
+}
+
+async function dashCodesGet(env) {
+  const rows = await all(env, `SELECT * FROM promo_codes ORDER BY code`);
+  return { ok: true, codes: rows.map((c) => ({
+    code: c.code, type: c.type,
+    value: c.type === 'fixed' ? dollars(c.value) : c.value,
+    maxUses: c.max_uses == null ? '' : c.max_uses,
+    used: c.used, active: !!c.active, note: c.note || '',
+  })) };
+}
+
+async function dashCodesSet(env, codes) {
+  const list = Array.isArray(codes) ? codes : [];
+  const keep = [];
+  for (const c of list) {
+    const code = clean(c.code, 40).toUpperCase();
+    if (!code) continue;
+    keep.push(code);
+    const type = c.type === 'fixed' ? 'fixed' : 'percentage';
+    const value = type === 'fixed' ? cents(c.value) : (Number(c.value) || 0);
+    const max = String(c.maxUses == null ? '' : c.maxUses).trim() === '' ? null : (Number(c.maxUses) || 0);
+    await runSql(env,
+      `INSERT INTO promo_codes (code, type, value, max_uses, active, note, created_at)
+       VALUES (?,?,?,?,?,?,?)
+       ON CONFLICT(code) DO UPDATE SET
+         type=excluded.type, value=excluded.value, max_uses=excluded.max_uses,
+         active=excluded.active, note=excluded.note`,
+      [code, type, value, max, c.active ? 1 : 0, clean(c.note, 200), nowTs()]);
+  }
+  // Anything deleted from the table goes, and its `used` count with it — which
+  // is correct, the code no longer exists.
+  const have = await all(env, `SELECT code FROM promo_codes`);
+  for (const h of have) {
+    if (keep.indexOf(h.code) === -1) await runSql(env, `DELETE FROM promo_codes WHERE code = ?`, [h.code]);
+  }
+  return { ok: true };
+}
+// ── SHOPIFY ─────────────────────────────────────────────────────────────────
+// Client credentials grant. The token is cached in KV for slightly less than its
+// life, because minting a fresh one on every checkout is a round trip the
+// customer waits for.
+//
+// The token can come back prefixed shpat_ OR shpca_ depending on the store, so
+// nothing is ever gated on the prefix. The only real test is whether a call works.
+async function shopifyToken(env) {
+  if (!env.SHOPIFY_STORE || !env.SHOPIFY_CLIENT_ID || !env.SHOPIFY_CLIENT_SECRET)
+    return { ok: false, error: 'Shopify is not configured. SHOPIFY_STORE, SHOPIFY_CLIENT_ID or SHOPIFY_CLIENT_SECRET is missing on the Worker.' };
+
+  try {
+    const cached = env.KV ? await env.KV.get('shopify_token') : null;
+    if (cached) return { ok: true, token: cached };
+  } catch (_) { /* fall through and mint a new one */ }
+
+  let r;
+  try {
+    r = await fetch('https://' + env.SHOPIFY_STORE + '/admin/oauth/access_token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({
+        client_id: env.SHOPIFY_CLIENT_ID,
+        client_secret: env.SHOPIFY_CLIENT_SECRET,
+        grant_type: 'client_credentials',
+      }),
+    });
+  } catch (err) {
+    return { ok: false, error: 'Could not reach Shopify: ' + String(err) };
+  }
+
+  const text = await r.text();
+  let data = null;
+  try { data = JSON.parse(text); } catch (_) { /* handled below */ }
+  if (!r.ok || !data || !data.access_token)
+    return { ok: false, error: 'Shopify would not issue a token (' + r.status + '): ' + text.slice(0, 200) };
+
+  const life = Number(data.expires_in) || 86400;
+  try {
+    if (env.KV) await env.KV.put('shopify_token', data.access_token, { expirationTtl: Math.max(60, life - 300) });
+  } catch (_) { /* caching is a nicety, not a requirement */ }
+  return { ok: true, token: data.access_token, scope: data.scope };
+}
+
+async function shopify(env, path, method, body) {
+  const t = await shopifyToken(env);
+  if (!t.ok) return t;
+  let r;
+  try {
+    r = await fetch('https://' + env.SHOPIFY_STORE + '/admin/api/' + SHOPIFY_API + path, {
+      method: method || 'GET',
+      headers: {
+        'X-Shopify-Access-Token': t.token,
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch (err) {
+    return { ok: false, error: 'Shopify call failed: ' + String(err) };
+  }
+  const text = await r.text();
+  let data = null;
+  try { data = JSON.parse(text); } catch (_) { /* handled below */ }
+  if (!r.ok) return { ok: false, status: r.status, error: 'Shopify said no (' + r.status + '): ' + text.slice(0, 300) };
+  return { ok: true, data: data };
+}
+
+// Webhook authenticity. HMAC-SHA256 of the RAW body with the app's CLIENT
+// SECRET, base64, compared to the X-Shopify-Hmac-Sha256 header.
+//
+// THE RAW BODY, BYTE FOR BYTE. Parse the JSON first and re-serialise it and the
+// digest will not match — key order and whitespace change. Read text(), verify,
+// and only then parse.
+//
+// Compared in constant time, because a timing-leaky compare on a signature check
+// is the sort of thing that looks fine forever and then does not.
+async function verifyShopifyHmac(secret, rawBody, header) {
+  if (!secret || !header) return false;
+  try {
+    const key = await crypto.subtle.importKey(
+      'raw', new TextEncoder().encode(secret),
+      { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(rawBody));
+    const bytes = new Uint8Array(sig);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    const mine = btoa(bin);
+    if (mine.length !== header.length) return false;
+    let diff = 0;
+    for (let i = 0; i < mine.length; i++) diff |= (mine.charCodeAt(i) ^ header.charCodeAt(i));
+    return diff === 0;
+  } catch (_) {
+    return false;
+  }
+}
+
+// ── VALIDATE AN ORDER ───────────────────────────────────────────────────────
+// Everything is checked here, server-side, and everything is priced here. The
+// browser's numbers are read for the promo code string and which buttons were
+// pressed, and for nothing else at all.
+//
+// Returns { ok, error } or { ok:true, order } with every cent worked out.
+function validateOrder(body, pricing) {
+  const band = bandNow(pricing);
+
+  const entriesIn = Array.isArray(body.entries) ? body.entries : [];
+  if (!entriesIn.length) return { ok: false, error: 'Add at least one entry before you pay.' };
+  if (entriesIn.length > MAX_ENTRIES)
+    return { ok: false, error: 'That is more than ' + MAX_ENTRIES + ' entries in one order. Split it into two.' };
+
+  const entries = [];
+  let entryTotal = 0, starts = 0;
+
+  for (let i = 0; i < entriesIn.length; i++) {
+    const e = entriesIn[i];
+    const where = 'Entry ' + (i + 1);
+
+    const dist = distFor(clean(e.raceId, 4));
+    if (!dist) return { ok: false, error: where + ': pick a distance.' };
+
+    const pass = passFor(clean(e.pass, 2));
+    if (!pass) return { ok: false, error: where + ': the Two Series Pass is no longer on sale. Pick a Single Entry.' };
+
+    // ---- which races ----
+    // A pass that covers the whole series takes every race whatever the browser
+    // sent — there is nothing to choose and nothing to get wrong. Written
+    // against RACES.length, not a literal, so this survives a race being added
+    // or dropped.
+    let races;
+    const OPEN = openRaces().map((r) => r.code);
+    if (!OPEN.length) return { ok: false, error: 'Entries are closed. Every race this year has been run.' };
+    if (pass.n >= OPEN.length) {
+      races = OPEN.slice(0, pass.n);
+    } else {
+      const want = (Array.isArray(e.races) ? e.races : []).map((c) => clean(c, 4).toUpperCase());
+      const seen = {};
+      races = OPEN.filter((c) => want.indexOf(c) !== -1 && !seen[c] && (seen[c] = 1));
+      if (races.length !== pass.n)
+        return { ok: false, error: where + ': a ' + pass.label + ' covers ' + pass.n + ' race' +
+                 (pass.n === 1 ? '' : 's') + '. Pick ' + (pass.n === 1 ? 'one' : String(pass.n)) + '.' };
+    }
+
+    // ---- entry protection ----
+    const protCode = clean(e.protection, 20) || 'standard';
+    if (PROT_CODES.indexOf(protCode) === -1)
+      return { ok: false, error: where + ': that entry protection option does not exist.' };
+
+    // ---- the person ----
+    const p = e.participant || {};
+    const firstName = cleanName(p.firstName);
+    const lastName = cleanName(p.lastName);
+    if (!firstName || !lastName) return { ok: false, error: where + ': we need a first and last name.' };
+
+    const gender = clean(p.gender, 10);
+    if (GENDERS.indexOf(gender) === -1) return { ok: false, error: where + ': choose a gender.' };
+
+    const ageGroup = clean(p.ageGroup, 10);
+    if (AGE_GROUPS.indexOf(ageGroup) === -1) return { ok: false, error: where + ': choose an age group.' };
+
+    // NO CONTACT DETAILS ARE READ OFF A PARTICIPANT. No email, no mobile. If a
+    // stale browser or a hand-built request sends p.email or p.phone anyway they
+    // are ignored rather than stored — the only address this build recognises is
+    // the one Shopify hands back on the webhook, and no number is wanted at all.
+    //
+    // A PARTICIPANT IS NOW A NAME, A GENDER, AN AGE GROUP AND A WAVE. That is
+    // everything needed to put somebody on a start line and in a results file.
+
+    const wave = clean(p.wave, 10);
+    const allowed = waveList(dist.id);
+    if (allowed.indexOf(wave) === -1)
+      return { ok: false, error: where + ': choose a start wave for the ' + dist.label + '.' };
+
+    // ---- money ----
+    const price = priceFor(pricing, dist.id, pass.code, band);
+    if (price == null) return { ok: false, error: where + ': that combination is not for sale.' };
+    const protAmt = money(pricing.protection[protCode].price);
+    entryTotal = money(entryTotal + price + protAmt);
+    starts += races.length;
+
+    entries.push({
+      raceId: dist.id, distLabel: dist.label, distSku: dist.sku,
+      pass: pass.code, passLabel: pass.label, passSku: pass.sku,
+      races: races,
+      protection: protCode, protLabel: pricing.protection[protCode].label,
+      protSku: pricing.protection[protCode].sku,
+      price: price, protectAmt: protAmt,
+      participant: {
+        firstName: firstName, lastName: lastName, gender: gender, ageGroup: ageGroup,
+        wave: wave,
+      },
+    });
+  }
+
+  return { ok: true, order: { entries: entries, entryTotal: entryTotal, starts: starts, band: band } };
+}
+
+// ── PRICE AN ORDER ──────────────────────────────────────────────────────────
+// THE DISCOUNT APPLIES TO ENTRIES AND PROTECTION, which on this build is
+// everything there is. THE CARD FEE IS CHARGED ON THE LOT, after the discount.
+function priceOrder(o, pricing, promo) {
+  const goods = money(o.entryTotal);
+  let discount = 0, promoCode = '';
+  if (promo && promo.ok) {
+    promoCode = promo.code;
+    discount = (promo.type === 'fixed') ? money(promo.value) : money(goods * (Number(promo.value) || 0) / 100);
+    if (discount > goods) discount = goods;
+  }
+  const subtotal = money(goods - discount);
+  const fee = money(subtotal * pricing.surchargePct);
+  const total = money(subtotal + fee);
+  return { goods: goods, promoCode: promoCode, discount: discount, subtotal: subtotal, fee: fee, total: total };
+}
+
+// The payload the receiver eventually gets. Built once, stashed in KV, and read
+// back after the money has moved — so what lands in the sheet is what the Worker
+// priced, not what a browser said afterwards.
+function receiverPayload(o, m, extra) {
+  return Object.assign({
+    entries: o.entries.map((e) => ({
+      raceId: e.raceId, pass: e.pass, races: e.races,
+      protection: e.protection, price: e.price, protectAmt: e.protectAmt,
+      participant: e.participant,
+    })),
+    discount: { code: m.promoCode, amount: m.discount },
+    cardFee: m.fee,
+    amount: m.total,
+    currency: EVENT.currency,
+    orderedAt: new Date().toISOString(),
+  }, extra || {});
+}
+
+// ── SHOPIFY LINE ITEMS ──────────────────────────────────────────────────────
+// CUSTOM line items — title and price, no variant_id — so Shopify needs no
+// products for any of this and the Worker sets every price.
+//
+// The SKU goes on the line item AND into its properties. Shopify's handling of
+// sku on a custom line item has moved around between versions and the SKUs are
+// what reconciliation runs on, so they go in twice on purpose.
+function lineItems(o, m, pricing) {
+  const items = [];
+
+  // One line per entry, with the person and their races named on it, so the
+  // order reads properly in Shopify without opening the spreadsheet.
+  o.entries.forEach((e) => {
+    const sku = 'RUN21SYD-REG-' + e.distSku + '-' + e.passSku;
+    const who = (e.participant.firstName + ' ' + e.participant.lastName).trim();
+    const when = e.races.map((c) => raceFor(c).name).join(', ');
+    items.push({
+      title: e.distLabel + ' — ' + e.passLabel,
+      price: e.price.toFixed(2),
+      quantity: 1, sku: sku, taxable: true, requires_shipping: false,
+      properties: [
+        { name: 'SKU', value: sku },
+        { name: 'Runner', value: who },
+        { name: 'Races', value: when },
+        { name: 'Start wave', value: e.participant.wave },
+      ],
+    });
+  });
+
+  // Entry protection, grouped so three people taking Refundable is one line of
+  // quantity three rather than three identical lines.
+  const groups = {};
+  o.entries.forEach((e) => { if (e.protectAmt > 0) groups[e.protection] = (groups[e.protection] || 0) + 1; });
+  Object.keys(groups).forEach((k) => {
+    const p = pricing.protection[k];
+    items.push({
+      title: 'Entry protection — ' + p.label,
+      price: money(p.price).toFixed(2),
+      quantity: groups[k], sku: p.sku, taxable: true, requires_shipping: false,
+      properties: [{ name: 'SKU', value: p.sku }],
+    });
+  });
+
+  // The card fee, last, named so nobody has to ask what it is.
+  if (m.fee > 0) {
+    items.push({
+      title: 'Card processing fee (' + (pricing.surchargePct * 100).toFixed(1) + '%)',
+      price: m.fee.toFixed(2),
+      quantity: 1, taxable: true, requires_shipping: false,
+    });
+  }
+
+  return items;
+}
+
+// ── CHECKOUT ────────────────────────────────────────────────────────────────
+async function checkout(env, body, origin, door) {
+  const pricing = await getPricing(env);
+
+  const v = validateOrder(body, pricing);
+  if (!v.ok) return v;
+  const o = v.order;
+
+  // Promo code, checked against the Codes table. Validated but NOT consumed
+  // here — the receiver burns the use when the order actually lands, so an
+  // abandoned cart cannot eat somebody's single-use code.
+  let promo = null;
+  const codeStr = clean(body.promo, 40);
+  if (codeStr) {
+    const res = await receiver(env, { action: 'validate-code', code: codeStr });
+    if (!res || !res.ok) {
+      const why = {
+        not_found: 'That promo code is not one of ours.',
+        inactive: 'That promo code is switched off.',
+        expired: 'That promo code has expired.',
+        exhausted: 'That promo code has been used up.',
+      };
+      return { ok: false, error: why[(res && res.reason) || ''] || 'That promo code could not be used.' };
+    }
+    promo = res;
+  }
+
+  const m = priceOrder(o, pricing, promo);
+
+  // ---- Comp path: nothing to pay, no Shopify, straight to the sheet ----
+  if (m.total <= 0) {
+    const ref = paymentRef('COMP', body.requestId);
+    await ndCartStart(env, ref, door, o, m, ref);   // 009: Campaigns
+    const res = await receiver(env, receiverPayload(o, m, {
+      order: ref, paymentRef: ref, method: 'comp',
+      notes: 'comp entry — no payment taken', door: door || '',
+    }));
+    if (!res || !res.ok) return { ok: false, error: (res && res.error) || 'That entry could not be saved.' };
+    return { ok: true, redirect: origin + '/thanks?ref=' + encodeURIComponent(ref) + '&mode=comp' };
+  }
+
+  // ---- TEST MODE: no Shopify contacted, nothing charged ----
+  // Written exactly as a real order would be, stamped so nobody could mistake it
+  // for real.
+  if (TEST_PAYMENTS) {
+    const ref = paymentRef('TEST', body.requestId);
+    await ndCartStart(env, ref, door, o, m, ref);   // 009: Campaigns
+    const res = await receiver(env, receiverPayload(o, m, {
+      order: ref, paymentRef: ref, method: 'test',
+      notes: 'TEST ORDER — no money changed hands, Shopify was never contacted', door: door || '',
+    }));
+    if (!res || !res.ok) return { ok: false, error: (res && res.error) || 'That test order could not be saved.' };
+    return { ok: true, redirect: origin + '/thanks?ref=' + encodeURIComponent(ref) + '&mode=test' };
+  }
+
+  // ---- REAL MONEY: stage in KV, then hand the customer to Shopify ----
+  if (!env.KV)
+    return { ok: false, error: 'The KV binding is missing on the Worker, so the order cannot be staged. Registration is not ready.' };
+
+  const token = crypto.randomUUID();
+  // 009: the campaign and the cart travel with the staged order, so the paid
+  // order can be credited to its campaign when Shopify's webhook brings it back.
+  const staged = receiverPayload(o, m, { stagedAt: new Date().toISOString(), door: door || '', cartToken: token });
+
+  try {
+    await env.KV.put('order:' + token, JSON.stringify(staged), { expirationTtl: STAGE_TTL });
+  } catch (err) {
+    return { ok: false, error: 'Could not stage the order: ' + String(err) };
+  }
+  await ndCartStart(env, token, door, o, m, null);   // 009: Campaigns
+
+  const raceTags = {};
+  o.entries.forEach((e) => e.races.forEach((c) => { raceTags[c] = 1; }));
+
+  const draft = {
+    draft_order: {
+      line_items: lineItems(o, m, pricing),
+      currency: EVENT.currency,
+      taxes_included: true,
+      tags: ['RUN21SYD', 'RUN21SYD2026'].concat(Object.keys(raceTags)).join(','),
+      note: EVENT.name + ' — ' + o.entries.length + ' ' + (o.entries.length === 1 ? 'entry' : 'entries') +
+            ' across ' + o.starts + ' ' + (o.starts === 1 ? 'start' : 'starts'),
+      // THE TOKEN IS THE WHOLE TRICK. It is the only thing that survives the
+      // round trip to Shopify and back, and it is what the webhook uses to find
+      // the registration again. Do not rename it without changing the webhook.
+      note_attributes: [
+        { name: '_run21syd_token', value: token },
+        { name: 'Entries', value: String(o.entries.length) },
+        { name: 'Starts', value: String(o.starts) },
+        { name: 'Pricing', value: o.band === 'early' ? 'Early bird' : 'Standard' },
+      ],
+    },
+  };
+  if (m.discount > 0) {
+    draft.draft_order.applied_discount = {
+      description: 'Promo code ' + m.promoCode,
+      value_type: 'fixed_amount',
+      value: m.discount.toFixed(2),
+      amount: m.discount.toFixed(2),
+    };
+  }
+
+  // NO EMAIL FIELD ON THIS DRAFT ORDER, EVER. Shopify validates the domain on
+  // anything it is handed and answers 422 on anything it dislikes, killing the
+  // whole checkout and throwing away a form somebody had already filled in.
+  // There is nothing here for it to object to. Shopify's own checkout asks the
+  // customer for an address, which is where every address on this build now
+  // comes from — see processPaidOrder.
+  //
+  // DO NOT ADD draft_order.email BACK to "save the customer a step". It saves
+  // them nothing: they are typing it into Shopify's box either way.
+  const made = await shopify(env, '/draft_orders.json', 'POST', draft);
+
+  if (!made.ok) return { ok: false, error: made.error || 'Shopify would not create the order.' };
+
+  const d = (made.data || {}).draft_order || {};
+  if (!d.invoice_url)
+    return { ok: false, error: 'Shopify created the order but gave us no checkout link. Nothing has been charged.' };
+
+  return { ok: true, redirect: d.invoice_url, total: m.total };
+}
+
+// ── THE WEBHOOK TRACE ───────────────────────────────────────────────────────
+// Every hit on the webhook is written to KV — the ones that worked, the ones
+// that were rejected at the door, and the ones that got further and broke.
+// /api/shopify/lastwebhook reads the last ten back.
+//
+// This exists because "the money left the customer's account and nothing
+// reached the sheet" has too many possible causes to guess at: Shopify might
+// not be calling us at all, or calling and being turned away on the signature,
+// or reaching the receiver and being refused there. Those are three completely
+// different jobs and from the outside they look identical.
+//
+// NOTHING SENSITIVE GOES IN HERE. Order name and id, what happened, what we
+// sent back. No customer details, no secrets, no payload.
+async function trace(env, entry) {
+  try {
+    if (!env.KV) return;
+    const raw = await env.KV.get('webhook_trace');
+    let list = [];
+    try { list = raw ? JSON.parse(raw) : []; } catch (_) { list = []; }
+    list.unshift(Object.assign({ at: new Date().toISOString() }, entry));
+    await env.KV.put('webhook_trace', JSON.stringify(list.slice(0, 10)),
+                     { expirationTtl: 60 * 60 * 24 * 14 });
+  } catch (_) { /* a trace must never break the thing it is tracing */ }
+}
+
+// ── PROCESS A PAID ORDER ────────────────────────────────────────────────────
+// Shared by the live webhook and by the manual replay, so a replayed order goes
+// through exactly the same code as a live one — including the receiver's
+// dedupe, which is what makes replaying safe to do twice.
+//
+// Returns { status, detail } where status is what the webhook should answer.
+async function processPaidOrder(env, order, how) {
+  const attrs = Array.isArray(order.note_attributes) ? order.note_attributes : [];
+  let token = '';
+  attrs.forEach((a) => { if (a && a.name === '_run21syd_token') token = String(a.value || ''); });
+
+  const label = String(order.name || order.order_number || order.id || '');
+
+  // No token means this order did not come from the entry form — placed by hand
+  // in Shopify, or something else from the store. Nothing to register, and
+  // retrying will never change that.
+  if (!token) return { status: 200, detail: 'no run21syd token on ' + label + ' — nothing to register' };
+
+  let staged = null;
+  try {
+    const rawStaged = env.KV ? await env.KV.get('order:' + token) : null;
+    if (rawStaged) staged = JSON.parse(rawStaged);
+  } catch (_) { /* treated as a miss below */ }
+
+  // The token was there but the payload is gone — either it expired (a week-old
+  // draft finally paid) or KV is unhappy. A 500 asks Shopify to come back; if it
+  // is truly expired the retries fail too and the order sits in Shopify where
+  // somebody can see it and enter it by hand.
+  if (!staged) return { status: 500, detail: 'staged order not found for the token on ' + label };
+
+  const payload = Object.assign({}, staged, {
+    order: label,
+    // The Shopify order id is unique per order and identical on every retry, so
+    // it is the idempotency key.
+    paymentRef: 'RUN21SYD-' + String(order.id),
+    method: 'card',
+    currency: order.currency || EVENT.currency,
+  });
+
+  // THIS IS WHERE THE EMAIL COMES FROM, AND IT IS THE ONLY PLACE. The entry form
+  // does not ask for one. Shopify's checkout does, Shopify sends the
+  // confirmation to it, and this is our one sight of it — so it is lifted off
+  // the webhook here and written onto the order and every entry on it.
+  //
+  // order.email is what was typed at the checkout; customer.email is the account
+  // it was paid from, and is only used if the first is somehow missing.
+  //
+  // IF IT IS EMPTY, THE ORDER STILL GOES IN. A paid entrant with no address is a
+  // person who ran; a refused webhook is a person who paid and is not entered.
+  // The note is there so the race office can see which rows need an address
+  // typing in before any mail-out.
+  const shopEmail = clean(order.email || (order.customer || {}).email, 120).toLowerCase();
+  payload.buyerEmail = shopEmail;
+
+  // And a number, on the rare order that carries one. Nothing asks for it and
+  // nothing reads it — it is here because writing down a detail Shopify handed
+  // over for free costs nothing, and not having it later costs a phone call.
+  payload.buyerPhone = clean(order.phone || (order.customer || {}).phone
+                             || ((order.shipping_address || {}) || {}).phone, 20);
+  if (!shopEmail)
+    payload.notes = (payload.notes ? payload.notes + ' | ' : '') +
+      'Shopify sent no email address on this order — nothing to write to';
+
+  // What Shopify actually took, against what we priced.
+  const paid = money(order.total_price);
+  if (paid && Math.abs(paid - money(staged.amount)) > 0.01)
+    payload.notes = (payload.notes ? payload.notes + ' | ' : '') +
+      'Shopify took $' + paid.toFixed(2) + ' but the order was priced at $' + money(staged.amount).toFixed(2);
+
+  if (how) payload.notes = (payload.notes ? payload.notes + ' | ' : '') + how;
+
+  const res = await receiver(env, payload);
+  if (!res || !res.ok)
+    return { status: 500, detail: 'receiver refused ' + label + ': ' + ((res && res.error) || 'no answer') };
+
+  return { status: 200, detail: 'written: ' + label + ' — ' + ((res.rows || 0) + ' rows'),
+           rows: res.rows, ref: res.ref, duplicate: !!res.duplicate };
+}
+
+// ── SHOPIFY WEBHOOK: orders/paid ────────────────────────────────────────────
+// This is the moment a registration becomes real. Nothing reaches the sheet
+// before it.
+//
+// THE RETURN CODE MATTERS. Shopify retries a webhook on any non-200, backing off
+// over roughly two days. So:
+//   200  we are done, or there is nothing we could ever do — stop retrying.
+//   500  something transient broke — please come back, and the receiver's
+//        dedupe makes the retry harmless.
+// Getting this backwards either loses paid orders or hammers Apps Script forever.
+async function shopifyWebhook(env, request) {
+  const raw = await request.text();
+  const sig = request.headers.get('X-Shopify-Hmac-Sha256') || '';
+
+  const good = await verifyShopifyHmac(env.SHOPIFY_CLIENT_SECRET, raw, sig);
+  if (!good) {
+    // Shopify DID call us and we turned it away. That is a very different
+    // problem from Shopify never calling, so it is worth a line in the trace.
+    await trace(env, { result: 'REJECTED', detail: 'HMAC did not verify. Either SHOPIFY_CLIENT_SECRET ' +
+      'is not the secret of the app that owns this webhook, or something is rewriting the body in transit.',
+      hadSignature: !!sig, bodyBytes: raw.length });
+    return new Response('unauthorised', { status: 401 });
+  }
+
+  let order = null;
+  try { order = JSON.parse(raw); } catch (_) {
+    await trace(env, { result: 'BAD JSON', detail: 'verified, but the body would not parse' });
+    return new Response('bad json', { status: 200 });
+  }
+
+  const out = await processPaidOrder(env, order, '');
+  await trace(env, {
+    result: out.status === 200 ? 'OK' : 'FAILED',
+    order: String(order.name || order.id || ''),
+    total: order.total_price,
+    financialStatus: order.financial_status,
+    status: out.status,
+    detail: out.detail,
+  });
+
+  // The staged payload is deliberately LEFT IN KV to time out on its own.
+  // Deleting it here would mean a Shopify retry — which can arrive after a
+  // success if our 200 got lost — found nothing and returned 500 forever.
+  return new Response(out.detail, { status: out.status });
+}
+
+// ── MANUAL REPLAY ───────────────────────────────────────────────────────────
+// For an order that was paid while nothing was listening — a webhook that was
+// not registered yet, or a run of failures. Fetches the order from Shopify and
+// puts it through the same code the webhook uses.
+//
+// SAFE TO RUN TWICE. The receiver dedupes on the payment reference, which is
+// built from the Shopify order id, so a second replay writes nothing and says
+// so. It is not safe to run if the staged payload has expired — a week — and it
+// will tell you that rather than writing half an order.
+async function shopifyReplay(env, which) {
+  const q = clean(which, 40);
+  if (!q) return { ok: false, error: 'Give an order: ?order=1002 or ?order=<the long numeric id>' };
+
+  let order = null;
+  if (/^[0-9]{6,}$/.test(q)) {
+    const r = await shopify(env, '/orders/' + q + '.json', 'GET');
+    if (!r.ok) return { ok: false, error: r.error };
+    order = (r.data || {}).order || null;
+  } else {
+    const name = q.charAt(0) === '#' ? q : '#' + q;
+    const r = await shopify(env, '/orders.json?status=any&limit=50&name=' + encodeURIComponent(name), 'GET');
+    if (!r.ok) return { ok: false, error: r.error };
+    order = ((r.data || {}).orders || [])[0] || null;
+  }
+  if (!order) return { ok: false, error: 'No order found for ' + q };
+
+  const out = await processPaidOrder(env, order, 'replayed by hand on ' + new Date().toISOString().slice(0, 10));
+  await trace(env, { result: out.status === 200 ? 'REPLAY OK' : 'REPLAY FAILED',
+                     order: String(order.name || order.id || ''), status: out.status, detail: out.detail });
+  return { ok: out.status === 200, order: order.name, id: order.id,
+           financialStatus: order.financial_status, total: order.total_price,
+           rows: out.rows, duplicate: out.duplicate, detail: out.detail };
+}
+
+// A quick look at what Shopify has, so you can find the order to replay without
+// digging through the admin. Names and totals only.
+async function shopifyOrders(env) {
+  const r = await shopify(env, '/orders.json?status=any&limit=20', 'GET');
+  if (!r.ok) return { ok: false, error: r.error };
+  const list = ((r.data || {}).orders || []).map((o) => {
+    const attrs = Array.isArray(o.note_attributes) ? o.note_attributes : [];
+    let hasToken = false;
+    attrs.forEach((a) => { if (a && a.name === '_run21syd_token') hasToken = true; });
+    return {
+      id: o.id, order: o.name, created: o.created_at,
+      total: o.total_price, currency: o.currency,
+      // THE ONE THAT MATTERS. orders/paid only fires when a payment is
+      // captured. Anything sitting at 'pending' never triggered the webhook and
+      // never will — that is a gateway question, not a code one.
+      financialStatus: o.financial_status,
+      fromEntryForm: hasToken,
+    };
+  });
+  return { ok: true, count: list.length, orders: list };
+}
+
+// ── SHOPIFY SETUP AND DIAGNOSTICS ───────────────────────────────────────────
+// Both of these are for getting the build stood up. DELETE THEM BEFORE GO-LIVE.
+async function shopifyDiag(env) {
+  const t = await shopifyToken(env);
+  if (!t.ok) return { ok: false, error: t.error };
+  const shop = await shopify(env, '/shop.json', 'GET');
+  if (!shop.ok) return { ok: false, error: shop.error };
+  const s = (shop.data || {}).shop || {};
+  const scopes = String(t.scope || '');
+  // WRITE COVERS READ. Shopify's write_X scopes include read access, so an app
+  // granted write_orders satisfies a read_orders requirement even though the
+  // literal string is absent from the granted list. A plain substring search
+  // cries wolf on a perfectly good app — do not "simplify" this back.
+  const has = (want) => {
+    if (scopes.indexOf(want) !== -1) return true;
+    if (want.indexOf('read_') === 0) return scopes.indexOf('write_' + want.slice(5)) !== -1;
+    return false;
+  };
+  const need = ['write_draft_orders', 'read_draft_orders', 'write_orders', 'read_orders', 'write_products', 'read_products'];
+  const missing = need.filter((x) => !has(x));
+  const hooks = await shopify(env, '/webhooks.json', 'GET');
+  const list = hooks.ok ? ((hooks.data || {}).webhooks || []) : [];
+  return {
+    ok: true,
+    store: s.name, domain: s.myshopify_domain, currency: s.currency,
+    // The store must be in AUD or every price on the checkout is a different
+    // number from the one on the form.
+    currencyMatches: String(s.currency || '') === EVENT.currency,
+    scopes: scopes,
+    scopesOk: missing.length === 0,
+    missingScopes: missing,
+    webhooks: list.map((w) => ({ id: w.id, topic: w.topic, address: w.address })),
+    testPayments: TEST_PAYMENTS,
+  };
+}
+
+async function shopifySetup(env, origin) {
+  const address = origin + '/api/shopify/webhook';
+  const existing = await shopify(env, '/webhooks.json', 'GET');
+  if (existing.ok) {
+    const list = (existing.data || {}).webhooks || [];
+    const already = list.filter((w) => w.topic === 'orders/paid' && w.address === address)[0];
+    if (already)
+      return { ok: true, already: true, id: already.id, address: address,
+               message: 'The orders/paid webhook was already registered. Nothing to do — do not run this again.' };
+  }
+  const made = await shopify(env, '/webhooks.json', 'POST', {
+    webhook: { topic: 'orders/paid', address: address, format: 'json' },
+  });
+  if (!made.ok) return { ok: false, error: made.error };
+  const w = (made.data || {}).webhook || {};
+  return { ok: true, id: w.id, topic: w.topic, address: w.address,
+           message: 'orders/paid is registered. Run this ONCE — running it again just makes duplicates.' };
+}
+
+// ── DASHBOARD SESSIONS ──────────────────────────────────────────────────────
+// One shared password, as the brief asks. The RECEIVER holds the password and
+// checks it, so changing it is a one-line edit in the Apps Script and a
+// redeploy — no Worker change, no secret to rotate here.
+//
+// Because it is shared, the changes log records that a change was made "by
+// organiser" and not by whom. If that ever matters, the emailed-code model from
+// XRACE is the upgrade.
+async function authPassword(env, password) {
+  const res = await receiver(env, { action: 'auth-password', password: clean(password, 40) });
+  if (!res || !res.ok) return { ok: false, error: (res && res.error) || 'That password did not work.' };
+  if (!env.KV) return { ok: false, error: 'The KV binding is missing on the Worker, so sign-in cannot be kept.' };
+  const key = crypto.randomUUID().replace(/-/g, '');
+  await env.KV.put('sess:' + key, 'dashboard', { expirationTtl: SESSION_TTL });
+  return { ok: true, session: key };
+}
+
+async function sessionOk(env, key) {
+  const k = clean(key, 64).replace(/[^A-Za-z0-9]/g, '');
+  if (!k || !env.KV) return false;
+  try { return !!(await env.KV.get('sess:' + k)); } catch (_) { return false; }
+}
+
+// ── HEALTH: THE HANDSHAKE ───────────────────────────────────────────────────
+// Reporting whether the variables are FILLED IN is nearly useless — it says
+// "there is a token" and cannot say whether it is the RIGHT token. So health
+// actually TALKS to the receiver: it sends a promo-code lookup for a code that
+// does not exist. Harmless, writes nothing, consumes nothing, and the answer
+// separates the two cases perfectly —
+//   token good  -> 'not_found', because there is no such code
+//   token bad   -> 'unauthorised', before it looks at anything
+//
+// THE SECRET IS NEVER PRINTED. Only its LENGTH and whether it has whitespace
+// stuck to it. RUN21SYD2026token is 17 characters; a paste that picked up a
+// trailing newline reads 18 and is otherwise completely invisible.
+async function handshake(env) {
+  const out = { tried: false, ok: false, detail: '' };
+  if (!env.WEBHOOK_URL || !env.WEBHOOK_TOKEN) {
+    out.detail = 'Not tried — WEBHOOK_URL or WEBHOOK_TOKEN is missing.';
+    return out;
+  }
+  out.tried = true;
+  const res = await receiver(env, { action: 'validate-code', code: '__health_check__' });
+  if (res && res.error === 'unauthorised') {
+    out.detail = 'REJECTED. The receiver will not accept this token. The Worker WEBHOOK_TOKEN ' +
+                 'and the receiver Script Property RUN21SYD_WEBHOOK_TOKEN do not match.';
+    return out;
+  }
+  if (res && res.ok === false && res.reason) { out.ok = true; out.detail = 'Accepted.'; return out; }
+  if (res && res.ok === true) { out.ok = true; out.detail = 'Accepted.'; return out; }
+  if (res && res.error) {
+    out.detail = 'COULD NOT REACH THE RECEIVER (this is not a token fault): ' + String(res.error).slice(0, 200);
+    return out;
+  }
+  out.detail = 'Unclear answer from the receiver: ' + JSON.stringify(res).slice(0, 200);
+  return out;
+}
+
+// The token's shape, never its value. Whitespace is called out separately
+// because it is the one fault you cannot see by looking.
+function tokenShape(tok) {
+  const raw = String(tok == null ? '' : tok);
+  return {
+    length: raw.length,
+    expected: 17,
+    lengthLooksRight: raw.length === 17,
+    hasWhitespace: raw !== raw.trim() || raw.indexOf(' ') !== -1,
+  };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// SHARED LOOK — RUN 21, taken off the live Shopify site rather than off the
+// brief's Dark Blue row. Dark Blue is gone. If you want it back it is one
+// variable block, but nothing else in this file knows the difference.
+//
+// THE GRADIENT IS THE BRAND. Orange #f26522 running through to teal #2fae8f,
+// left to right, fixed behind the whole page so it does not slide about while
+// somebody scrolls a long form on a phone.
+//
+// ON THE GRADIENT: white Bebas Neue, and nothing else. Body copy never sits
+// directly on it — it goes in a white card or on a dark scrim panel, because
+// grey-on-orange-into-teal is unreadable at every point along the sweep.
+//
+// IN THE CARDS: near-black #16232b on white, Poppins. Secondary #5b6a72 is the
+// floor and nothing dimmer goes on a page that gets read one-handed at a start
+// line.
+//
+// THE BUTTONS. Two kinds, deliberately:
+//   ON THE GRADIENT — white pill, orange text. This is the site's own
+//     "ENTER HERE" button and it breaks the 364 white-text-on-fills rule. It is
+//     kept because it is the brand, the same way OCEAN keeps its yellow.
+//   IN A CARD — orange fill, white text. A white button on a white card is
+//     not a button, it is a suggestion.
+// Both are 999px pills, matching the site.
+//
+// Headings Bebas Neue, body Poppins, both off Google Fonts, both already in use
+// on run21.com.au so nothing new is being introduced.
+//
+// GREEN still means "a file moves" and nothing else — exports, copy buttons,
+// hints, the test banner. Admin is still the standard 364 light red, so a
+// screenshot of the back office can never be mistaken for the entry form.
+//
+// FIXED and not part of the look: 14px cards, 12px inputs, 999px pills.
+// ═══════════════════════════════════════════════════════════════════════════
+const CSS = `
+:root{
+  --grad:linear-gradient(100deg,#f26522 0%,#e07a33 22%,#8f9a5a 58%,#4fae91 82%,#2fae8f 100%);
+  /* NOT WHITE — 86% white, and NO BLUR. The blur was the mistake in the first
+     pass: it averages the gradient into one flat tint behind the card, so the
+     card just looks a slightly different colour instead of looking like there
+     is a gradient underneath it. Take the blur off and the sweep travels across
+     the card the way it travels across the page, which is the whole point.
+     80%, which is the floor. Under this the orange starts tinting body copy,
+     which photographs beautifully and is unreadable on a phone in the sun. If
+     it still wants to be more transparent, the answer is a lighter GRADIENT
+     behind it, not a thinner card.
+     --raised is ANYTHING YOU CLICK — the distance and pass cards, the pills, the
+     small buttons. Those are solid bright white on purpose, so they lift off
+     the translucent card and it is obvious they are the things to press. The
+     card behind them is the paper; these are the buttons on it. */
+  --panel:rgba(255,255,255,.80); --raised:#ffffff;
+  /* A soft tinted line rather than a flat grey rule. #e2e8ea on a translucent
+     panel reads as a cut edge — the card looks stamped out of the page instead
+     of sitting on it. Still comfortably visible, which is the rule; just not a
+     hard one. --edge is the outermost border, a pale highlight rather than a
+     line, because the thing behind it is a gradient and a grey rim against that
+     is the harshest join on the page. */
+  --line:rgba(22,35,43,.11); --edge:rgba(255,255,255,.62);
+  --ink:#16232b; --muted:#5b6a72; --dim:#5b6a72;
+  --accent:#f26522; --accent2:#2fae8f;
+  --btn:#f26522; --btn-ink:#ffffff; --btn-hover:#d9551a; --btn-dark:#b8480f;
+  --pill:#f26522; --pill-ink:#ffffff;
+  --on-grad:#ffffff;
+  /* The translucent panels on the FAQ page. White at 14% with a light edge —
+     enough to hold white text over any point of the sweep. */
+  --scrim:rgba(255,255,255,.16);
+  --scrim-line:rgba(255,255,255,.30);
+  --good:#0d7a4f; --bad:#c0261b; --warn:#8a5a00;
+  --msg-good-bg:#e7f6ee; --msg-good-ink:#0b5e40; --msg-good-line:#a5dcc2;
+  --msg-bad-bg:#fdecea; --msg-bad-ink:#8f1710; --msg-bad-line:#f3b6b1;
+  --warn-bg:#fff6e0; --warn-line:#e8c877;
+  --dl-bg:#e7f6ee; --dl-line:#a5dcc2; --dl-title:#0b5e40; --dl-sub:#3f7f65;
+  --dl-btn:#0d7a4f; --dl-btn-ink:#ffffff; --dl-btn-hover:#11955f;
+  --head:'Bebas Neue',Impact,'Arial Narrow',sans-serif;
+  --body:'Poppins',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;
+}
+/* The back office. Standard 364 light red — no gradient, because a dashboard is
+   read for an hour at a time and a gradient behind a spreadsheet is a headache. */
+body.admin{
+  /* The back office keeps solid surfaces. There is no gradient behind it to
+     show through, and a dashboard read for an hour at a stretch does not want
+     frosted glass. */
+  --panel:#ffffff; --raised:#fffafa; --line:#f0cdca; --edge:#f0cdca;
+  --ink:#1a1010; --muted:#6b4a47; --dim:#6b4a47;
+  --accent:#dc291e; --accent2:#dc291e;
+  --btn:#dc291e; --btn-ink:#ffffff; --btn-hover:#b81f16; --btn-dark:#8f1710;
+  --pill:#dc291e; --pill-ink:#ffffff;
+  --on-grad:#1a1010; --scrim:#ffffff; --scrim-line:#f0cdca;
+  background:#fbf2f1!important;
+}
+*{box-sizing:border-box}
+/* background-attachment is deliberately NOT fixed — fixed backgrounds stutter
+   badly while scrolling on iOS and most of this form gets filled in on a phone.
+   min-height:100vh is what keeps the sweep whole on a short page.
+   THERE IS NO BACKGROUND ON html. There was, briefly, and inside an iframe that
+   colour IS the page: body.embed goes transparent, html does not, and the
+   embedded widget sat in a solid teal box on the Shopify page. If you ever want
+   the html fallback back, exclude the embed. */
+body{margin:0;min-height:100vh;color:var(--ink);background:var(--grad);
+  background-repeat:no-repeat;background-size:cover;font-family:var(--body);
+  font-weight:400;line-height:1.6;-webkit-font-smoothing:antialiased}
+h1,h2,h3,.display{font-family:var(--head);font-weight:400;letter-spacing:.02em;
+  line-height:1.02;margin:0;color:var(--ink);text-transform:uppercase}
+h1{font-size:clamp(38px,7.5vw,64px)}
+h2{font-size:28px;margin-bottom:14px;color:var(--ink)}
+h3{font-size:19px;color:var(--accent)}
+a{color:var(--accent);text-underline-offset:3px}
+.wrap{max-width:860px;margin:0 auto;padding:0 18px 80px}
+.wide{max-width:1180px}
+/* THE HEADER IS THE LOGO AND A WAY BACK. There is still NO NAV — the lookup and
+   Manage my registration live embedded on the Shopify site, and pointing at them
+   from here would only teach people to bookmark the 364 subdomain. The one link
+   goes back to run21.com.au, because somebody with a question part-way through
+   a form otherwise has only the back button, and that is an abandoned entry. */
+header.top{margin:0 0 18px;padding:18px 4px;display:flex;align-items:center;
+  justify-content:space-between;gap:14px;flex-wrap:wrap}
+.logo{display:block;height:${LOGO_H}px;width:auto;max-width:min(62vw,320px)}
+@media(max-width:520px){.logo{height:${Math.round(LOGO_H * 0.8)}px}}
+.brand{font-family:var(--head);font-size:38px;letter-spacing:.04em;color:var(--on-grad);line-height:1}
+.brand span{color:var(--on-grad);opacity:.85}
+body.admin .brand{color:var(--accent)}
+/* On the gradient, so white — and underlined on hover rather than coloured,
+   because there is no colour that reads as a link across an orange-to-teal
+   sweep. */
+.backlink{color:var(--on-grad);font-size:13px;font-weight:600;letter-spacing:.04em;
+  text-decoration:none;opacity:.92;white-space:nowrap}
+.backlink:hover{text-decoration:underline}
+body.admin .backlink{color:var(--muted)}
+.heroimg{display:block;width:100%;height:auto;border-radius:14px;margin:0 0 18px}
+/* The hero sits ON the gradient, the way the site's own does — white Bebas over
+   the sweep, with a light scrim so the body line under it stays readable. */
+.hero{background:var(--scrim);border:1.5px solid var(--scrim-line);border-radius:14px;
+  padding:22px 24px 26px;margin-bottom:22px;color:var(--on-grad)}
+.hero h1{color:var(--on-grad)}
+.hero .heroimg{margin:-22px -24px 18px;width:calc(100% + 48px);max-width:none;border-radius:14px 14px 0 0}
+.hero .date{color:var(--on-grad);font-weight:600;font-size:12.5px;letter-spacing:.16em;text-transform:uppercase;opacity:.92}
+.hero p{color:var(--on-grad);margin:12px 0 0;max-width:58ch;opacity:.95}
+.hero a{color:var(--on-grad);font-weight:600}
+/* NO backdrop-filter. See the note on --panel: blurring is what turned this
+   into a colour change instead of a gradient you can see through. */
+.card{background:var(--panel);border:1.5px solid var(--edge);border-radius:14px;padding:20px;margin-bottom:16px;
+  box-shadow:0 14px 40px rgba(11,26,32,.09)}
+.card.tight{padding:15px 17px}
+/* Step headings sit on the gradient between cards, so they get the scrim
+   treatment and white type rather than a white plate of their own. */
+.step{display:flex;align-items:baseline;gap:10px;margin:26px 0 12px;flex-wrap:wrap;
+  background:var(--scrim);border:1.5px solid var(--scrim-line);border-radius:999px;padding:10px 22px}
+.step b{font-family:var(--head);font-size:26px;font-weight:400;color:var(--on-grad);letter-spacing:.03em;text-transform:uppercase}
+.step i{font-style:normal;color:var(--on-grad);font-size:11.5px;font-weight:600;letter-spacing:.15em;text-transform:uppercase;opacity:.85}
+label{display:block;font-size:11.5px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;
+  color:var(--muted);margin:0 0 6px}
+input,select,textarea{width:100%;padding:12px 13px;background:rgba(255,255,255,.72);
+  border:1.5px solid var(--line);border-radius:12px;color:var(--ink);font-size:16px;font-family:inherit}
+input::placeholder{color:#9aa8ae;opacity:1}
+input:hover,select:hover{border-color:var(--accent)}
+input:focus,select:focus,button:focus-visible,.pill:focus-visible,.opt:focus-visible{
+  outline:3px solid var(--accent);outline-offset:2px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.grid .full{grid-column:1/-1}
+@media(max-width:640px){.grid{grid-template-columns:1fr}}
+/* ONE QUESTION PER LINE on the entry form, at every screen size. The back
+   office can put two things side by side; the thing somebody fills in on a
+   phone in a car park cannot. */
+.stack{display:grid;grid-template-columns:1fr;gap:14px}
+.draftbox{border-top:1.5px solid var(--line);padding-top:18px;margin-top:18px}
+.dhead{display:flex;align-items:baseline;gap:10px;margin:0 0 16px;flex-wrap:wrap}
+.dhead b{font-family:var(--head);font-size:27px;font-weight:400;color:var(--accent);
+  letter-spacing:.02em;text-transform:uppercase}
+.dhead i{font-style:normal;color:var(--ink);font-size:13px;font-weight:600}
+.field{margin-bottom:14px}
+.pills{display:flex;flex-wrap:wrap;gap:8px}
+.pill{padding:10px 16px;border-radius:999px;border:1.5px solid var(--line);background:var(--raised);
+  color:var(--ink);font-size:14px;font-weight:500;cursor:pointer;transition:.12s;font-family:inherit}
+.pill:hover{border-color:var(--accent);color:var(--accent)}
+.pill.on{background:var(--pill);border-color:var(--pill);color:var(--pill-ink);font-weight:600}
+.pill.sm{padding:7px 13px;font-size:13px}
+.pill .t{display:block;font-size:15px;font-weight:600;line-height:1.2}
+.pill .s{display:block;font-size:11px;font-weight:500;opacity:.75;letter-spacing:.04em}
+.opts{display:grid;gap:10px}
+.opt{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:15px 17px;
+  border:1.5px solid rgba(22,35,43,.07);border-radius:14px;background:var(--raised);cursor:pointer;
+  transition:.12s;text-align:left;width:100%;color:var(--ink);font-family:inherit}
+.opt:hover{border-color:var(--accent)}
+.opt.on{border-color:var(--accent);box-shadow:inset 0 0 0 2px var(--accent);background:rgba(242,101,34,.09)}
+.opt.locked{cursor:default}
+.opt .t{display:block;font-weight:600;font-size:16px;color:var(--ink)}
+.opt .s{display:block;color:var(--muted);font-size:13px;margin-top:2px}
+/* Same brand orange, one step down in size. At 28px hard against a near-white
+   card it was the loudest thing on the page by some distance. */
+.opt .p{font-family:var(--head);font-size:25px;color:var(--accent);white-space:nowrap;letter-spacing:.02em;text-align:right}
+/* "FROM" sits above the figure in body type, small and quiet, so the number is
+   still the thing you see. Without it the distance cards read as a flat price
+   and nobody finds out the series passes cost more until they have clicked. */
+.opt .p .from{display:block;font-family:var(--body);font-size:10px;font-weight:600;
+  letter-spacing:.14em;text-transform:uppercase;color:var(--muted);line-height:1.4}
+.tag{display:inline-block;padding:4px 10px;border-radius:999px;font-size:11px;font-weight:600;
+  letter-spacing:.08em;text-transform:uppercase;background:var(--accent);color:#fff}
+/* Orange fill, white text — this one lives inside a white card. */
+button.go{width:100%;padding:16px;border:0;border-radius:999px;background:var(--btn);color:var(--btn-ink);
+  font-family:var(--head);font-size:25px;letter-spacing:.05em;cursor:pointer;text-transform:uppercase}
+button.go:hover{background:var(--btn-hover)}
+button.go:active{transform:translateY(1px)}
+button.go:disabled{opacity:.5;cursor:wait;transform:none}
+button.go.alt{background:var(--raised);color:var(--accent);box-shadow:inset 0 0 0 2px var(--accent)}
+button.go.alt:hover{background:rgba(242,101,34,.09)}
+/* The site's own pill: white fill, orange text. On the gradient only. */
+button.ongrad{padding:14px 26px;border-radius:999px;border:0;background:#ffffff;color:var(--accent);
+  font-family:var(--head);font-size:20px;letter-spacing:.06em;text-transform:uppercase;cursor:pointer}
+button.ongrad:hover{background:#fff1e9}
+button.ghost{padding:12px 18px;border-radius:999px;border:1.5px solid var(--line);background:var(--raised);
+  color:var(--ink);font-weight:500;font-size:14px;cursor:pointer;font-family:inherit}
+button.ghost:hover{border-color:var(--accent);color:var(--accent)}
+button.sm{padding:8px 13px;font-size:13px;border-radius:999px;border:1.5px solid var(--line);
+  background:var(--raised);color:var(--ink);cursor:pointer;font-weight:500;font-family:inherit}
+button.sm:hover{border-color:var(--accent);color:var(--accent)}
+button.sm.danger:hover{border-color:var(--bad);color:var(--bad)}
+.gorow{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:18px}
+@media(max-width:560px){.gorow{grid-template-columns:1fr}}
+.gorow button.go{font-size:21px;padding:15px 12px}
+.cancelrow{text-align:center;margin-top:12px}
+.cancelrow button{background:none;border:0;color:var(--muted);font-family:inherit;font-size:13px;
+  cursor:pointer;text-decoration:underline;text-underline-offset:3px;padding:6px}
+.cancelrow button:hover{color:var(--bad)}
+.total{display:flex;justify-content:space-between;gap:12px;padding:8px 0;color:var(--muted);font-size:14px}
+.total b{color:var(--ink)}
+.total.big{border-top:1.5px solid var(--line);margin-top:8px;padding-top:14px;font-size:16px}
+.total.big b{font-family:var(--head);font-size:34px;color:var(--accent);letter-spacing:.02em}
+.msg{padding:13px 15px;border-radius:12px;font-size:14px;margin-bottom:14px;display:none;font-weight:500}
+.msg.bad{background:var(--msg-bad-bg);color:var(--msg-bad-ink);border:1.5px solid var(--msg-bad-line);display:block}
+.msg.good{background:var(--msg-good-bg);color:var(--msg-good-ink);border:1.5px solid var(--msg-good-line);display:block}
+/* THE FOOTER ANSWERS TWO QUESTIONS AND STOPS. "Is this the right place?" and
+   "who do I ask?". Everything else — the course, the schedule, what to bring —
+   belongs on run21.com.au, where it is edited by the people who know it and
+   does not drift out of date in a Worker nobody thinks to check. */
+.foot{text-align:center;color:var(--on-grad);font-size:12.5px;padding:30px 10px 34px;opacity:.95;line-height:1.7}
+.foot b{color:var(--on-grad);font-weight:600}
+.foot a{color:var(--on-grad);font-weight:600;text-underline-offset:3px}
+.foot .where{font-size:13.5px;font-weight:600}
+.foot .links{margin-top:10px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap;align-items:center}
+.foot .sep{opacity:.55}
+.foot .fine{margin-top:12px;font-size:11.5px;opacity:.75}
+body.admin .foot{color:var(--muted)}
+body.admin .foot a,body.admin .foot b{color:var(--muted)}
+/* Was a yellow warning panel, which made a helpful note about wave times look
+   like something had gone wrong. It is information, so it reads as information:
+   the brand teal, quietly. */
+.advisory{background:rgba(47,174,143,.10);border:1.5px solid rgba(47,174,143,.34);border-radius:12px;
+  padding:13px 15px;color:var(--ink);font-size:13px;line-height:1.6;margin:0 0 14px}
+/* The .phone rules that used to sit here styled the mobile field and its inline
+   country picker. Both went on 16 September 2026. */
+.hint{background:var(--dl-bg);border:1.5px solid var(--dl-line);border-radius:12px;
+  padding:13px 15px;margin-bottom:16px;color:var(--dl-title);font-size:13.5px;line-height:1.55}
+.mut{color:var(--muted)}
+.small{font-size:13px}
+/* Deliberately NOT --raised. These are rows you read back, not things you
+   press, and making them bright white too would have every box on the card
+   looking equally clickable. */
+.entry{border:1.5px solid rgba(22,35,43,.07);border-radius:14px;background:rgba(255,255,255,.5);
+  padding:14px 16px;margin-bottom:10px}
+.entry .hd{display:flex;justify-content:space-between;gap:10px;align-items:baseline;flex-wrap:wrap}
+.entry .hd b{font-size:15.5px}
+.entry .who{color:var(--muted);font-size:13px;margin-top:6px;line-height:1.6}
+.entry .who i{font-style:normal;color:var(--ink);font-weight:600}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:left;font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);
+  padding:8px 10px;border-bottom:1.5px solid var(--line);font-weight:600}
+td{padding:10px;border-bottom:1px solid var(--line);color:var(--ink);vertical-align:top}
+tr:last-child td{border-bottom:0}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin-bottom:18px}
+.kpi{background:var(--panel);border:1.5px solid var(--edge);border-radius:14px;padding:16px}
+.kpi .n{font-family:var(--head);font-size:38px;color:var(--accent);line-height:1}
+.kpi .l{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);font-weight:600;margin-top:4px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media(max-width:900px){.two{grid-template-columns:1fr}}
+.testbar{background:var(--dl-bg);border:1.5px solid var(--dl-line);border-radius:14px;
+  padding:14px 16px;margin-bottom:16px;color:var(--dl-title);font-size:13.5px}
+.testbar b{color:var(--dl-sub);text-transform:uppercase;letter-spacing:.08em;font-size:12px;display:block;margin-bottom:3px}
+.dl{background:var(--dl-bg);border:1.5px solid var(--dl-line);border-radius:14px;padding:16px 18px;margin-bottom:20px}
+.dl .hd{display:flex;align-items:baseline;gap:10px;margin-bottom:12px;flex-wrap:wrap}
+.dl .hd b{font-family:var(--head);font-size:23px;font-weight:400;color:var(--dl-title);letter-spacing:.02em;text-transform:uppercase}
+.dl .hd i{font-style:normal;color:var(--dl-sub);font-size:12px;font-weight:500;letter-spacing:.1em;text-transform:uppercase}
+.dl .btns{display:flex;gap:9px;flex-wrap:wrap}
+.dlbtn{padding:11px 16px;border-radius:999px;border:1.5px solid var(--dl-line);background:var(--dl-btn);
+  color:var(--dl-btn-ink);font-size:14px;font-weight:500;cursor:pointer;white-space:nowrap;font-family:inherit}
+.dlbtn:hover{background:var(--dl-btn-hover)}
+.dlbtn.raw{background:transparent;color:var(--dl-title)}
+.backdrop{position:fixed;inset:0;background:rgba(11,26,32,.6);display:none;
+  align-items:center;justify-content:center;padding:18px;z-index:100}
+.backdrop.on{display:flex}
+.modal{background:#ffffff;border:1.5px solid var(--line);border-radius:14px;max-width:760px;width:100%;padding:26px}
+.modal .lead{color:var(--muted);font-size:14.5px;margin:0 0 16px}
+.modal .pre{background:var(--raised);border:1.5px solid var(--line);border-radius:12px;padding:12px;
+  font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;color:var(--muted);
+  white-space:pre;overflow:auto;max-height:280px;line-height:1.5}
+.modal .count{font-size:12px;color:var(--muted);font-weight:600;letter-spacing:.08em;text-transform:uppercase;margin:12px 0 6px}
+.modal .row{display:flex;gap:10px}
+.modal .row button{flex:1}
+.copied{background:var(--dl-btn-hover)!important}
+/* ── THE EMBEDDED WIDGETS ───────────────────────────────────────────────────
+   The lookup and Manage my registration both get dropped into the Shopify site
+   in an iframe, so they are self-contained. Every rule is prefixed .lk or .mg,
+   nothing inherits a size from the host theme, and the background is
+   transparent so they sit on whatever the Shopify page happens to be. */
+.lk,.mg{max-width:560px;margin:0 auto;background:#ffffff;border:1.5px solid rgba(22,35,43,.09);
+  border-radius:16px;overflow:hidden;box-shadow:0 14px 40px rgba(11,26,32,.10)}
+.lk-cell{background:#ffffff}
+.mg{max-width:640px}
+.lk-head,.mg-head{background:var(--grad);padding:26px 22px;text-align:center}
+.lk-head h2,.mg-head h2{font-family:var(--head);color:#ffffff;font-size:30px;letter-spacing:.03em;
+  margin:0;text-transform:uppercase;line-height:1.05}
+.lk-head p,.mg-head p{color:rgba(255,255,255,.92);font-size:12.5px;font-weight:500;margin:7px 0 0;
+  letter-spacing:.06em;text-transform:uppercase}
+.lk-body,.mg-body{padding:22px 20px 24px}
+.lk-step{text-align:center;font-size:11.5px;font-weight:600;letter-spacing:.13em;
+  text-transform:uppercase;color:var(--muted);margin:0 0 12px}
+.lk input{text-align:center;font-weight:500}
+.lk-go{width:100%;margin-top:12px;padding:15px;border:0;border-radius:999px;background:var(--btn);
+  color:#ffffff;font-family:var(--head);font-size:23px;letter-spacing:.06em;text-transform:uppercase;cursor:pointer}
+.lk-go:hover{background:var(--btn-hover)}
+.lk-go:disabled{opacity:.55;cursor:wait}
+.lk-count{text-align:center;font-size:12.5px;font-weight:500;color:var(--muted);margin:14px 0 0}
+.lk-card{border:1.5px solid var(--line);border-radius:14px;padding:16px 14px 18px;margin-top:14px;
+  text-align:center;background:var(--raised)}
+.lk-bib{display:inline-block;border-radius:12px;overflow:hidden;min-width:96px;margin-bottom:12px}
+.lk-bib .l{background:var(--accent);color:#ffffff;font-size:10.5px;font-weight:600;
+  letter-spacing:.16em;text-transform:uppercase;padding:4px 0}
+.lk-bib .n{background:#16232b;color:#ffffff;font-family:var(--head);font-size:34px;
+  letter-spacing:.03em;padding:8px 14px 6px;line-height:1}
+.lk-name{font-family:var(--head);font-size:24px;color:var(--ink);text-transform:uppercase;letter-spacing:.02em;line-height:1.1}
+.lk-sub{font-size:11.5px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--accent);margin-top:3px}
+.lk-detail{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:13px}
+.lk-cell{border:1.5px solid var(--line);border-radius:10px;padding:8px 4px;background:var(--panel)}
+.lk-cell .l{font-size:9.5px;font-weight:600;letter-spacing:.13em;text-transform:uppercase;color:var(--accent2);margin-bottom:2px}
+.lk-cell .v{font-family:var(--head);font-size:19px;letter-spacing:.02em;color:var(--ink);line-height:1.15}
+.lk-cell .v.tbc{color:var(--muted)}
+.lk-manage{display:inline-block;margin-top:14px;font-size:13.5px;font-weight:600;color:#ffffff;
+  background:var(--accent2);border-radius:999px;padding:10px 18px;text-decoration:none}
+.lk-manage:hover{background:#27967b;color:#ffffff}
+.lk-none{text-align:center;font-size:13.5px;color:var(--muted);padding:18px 6px 4px;line-height:1.6}
+/* EMBEDDED. Transparent, no min-height (an iframe is exactly as tall as we tell
+   it to be), and no max-width — the Shopify page's own column decides how wide
+   this is, which is the only sane arrangement when we do not own the page.
+   A 560px card floating in the middle of a 1200px section is what looked odd. */
+body.embed{background:transparent!important;min-height:0}
+body.embed .wrap{max-width:none;padding:0}
+body.embed .lk,body.embed .mg{max-width:none;margin:0}
+/* ONE COLUMN, ALWAYS. Freddo's call, and he is right: a runner is scanning for
+   their own name, and a single list read top to bottom is faster to scan than a
+   grid you have to zigzag through. Do not put the two and three across
+   breakpoints back. */
+.lk-results{display:grid;grid-template-columns:1fr;gap:12px}
+.lk-results .lk-card{margin-top:0}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+`;
+
+const FONTS = `<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">`;
+
+// theme: '' (public Run 21 gradient) · 'admin' (standard light red) · 'embed'
+//
+// STILL NO PUBLIC NAV. The entrant lookup and Manage my registration live on the
+// Shopify site as embedded widgets, and linking to them from here would teach
+// people to bookmark the 364 subdomain instead of run21.com.au. What the header
+// does carry is the logo and one way back to the main site.
+function siteHeader() {
+  const mark = LOGO_IMG
+    ? '<img class="logo" src="' + esc(LOGO_IMG) + '" alt="' + esc(EVENT.name) + '">'
+    : '<div class="brand">RUN<span>21</span></div>';
+  // The logo goes to the main site when there is one to go to, because that is
+  // what a logo does everywhere else on the internet. With no SITE_URL it goes
+  // to the top of the form instead.
+  const home = SITE_URL || '/';
+  return `<header class="top">
+  <a href="${esc(home)}" style="text-decoration:none;display:block">${mark}</a>
+  ${SITE_URL ? `<a class="backlink" href="${esc(SITE_URL)}">&larr; Back to run21.com.au</a>` : ''}
+</header>`;
+}
+
+function siteFooter() {
+  const links = [];
+  if (FAQ_URL) links.push('<a href="' + esc(FAQ_URL) + '">Questions? Read the FAQ</a>');
+  if (SITE_URL) links.push('<a href="' + esc(SITE_URL) + '">run21.com.au</a>');
+  if (CONTACT_EMAIL) links.push('<a href="mailto:' + esc(CONTACT_EMAIL) + '">' + esc(CONTACT_EMAIL) + '</a>');
+  const joined = links.join('<span class="sep">·</span>');
+  return `<div class="foot">
+  <div class="where">Newington Armory, Sydney Olympic Park</div>
+  <div>${RACES.map((r) => esc(r.date.replace('Sunday ', ''))).join(' &middot; ')}</div>
+  ${joined ? '<div class="links">' + joined + '</div>' : ''}
+  <div class="fine">Entries are handled for ${esc(EVENT.client)} by 364 Digital. Payment is taken securely by Shopify.</div>
+</div>`;
+}
+
+function shell(title, nav, body, theme) {
+  return `<!doctype html><html lang="en-AU"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${esc(title)} — ${esc(EVENT.short)}</title>
+${FONTS}
+<style>${CSS}</style>
+</head><body class="${theme === 'admin' ? 'admin' : (theme === 'embed' ? 'embed' : '')}">
+<div class="wrap${nav === 'dashboard' ? ' wide' : ''}">
+${theme === 'embed' ? '' : (theme === 'admin'
+  ? `<header class="top"><div class="brand">RUN<span>21</span></div></header>`
+  : siteHeader())}
+${body}
+${theme === 'embed' ? '' : (theme === 'admin'
+  ? `<div class="foot">${esc(EVENT.name)} · ${esc(EVENT.client)}</div>`
+  : siteFooter())}
+</div>
+</body></html>`;
+}
+
+function heroImg() {
+  if (!HERO_IMG) return '';
+  return '<img class="heroimg" src="' + esc(HERO_IMG) + '" alt="' + esc(HERO_ALT) + '">';
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// PAGE: ENTER  ( / )
+//
+// ONE PAGE, NO MODALS. Distance, entry type, which races, who is running,
+// protection — then shirts... no. Then pay. That is the whole thing.
+//
+// THE ORDER IS BUILT UP AND SHOWN BACK. Somebody entering themselves and their
+// partner sees both listed before they pay, which is the only way they spot
+// that the second one is missing. Every entry in the list can be removed.
+//
+// THE RACE PICKER FOLLOWS THE PASS. A single shows three cards and takes one; a
+// two-series takes two and stops you at two; a three-series shows all three
+// already ticked, locked, because there is nothing to decide.
+//
+// EVERYTHING IS KEPT IN localStorage, so the back button from Shopify is
+// survivable.
+// ═══════════════════════════════════════════════════════════════════════════
+function pageEnter() {
+  const testBar = TEST_PAYMENTS ? `
+<div class="testbar">
+  <b>Test mode</b>
+  Payment is not switched on for this event yet. You can build and submit a whole order,
+  but nothing is charged, no card details are taken and Shopify is never contacted.
+</div>` : '';
+
+  const body = `
+<div class="hero">
+  ${heroImg()}
+  <div class="date">Race Two · Sunday 6 December 2026</div>
+  <h1>21, 10 or 5 kilometres.</h1>
+  <p>Newington Armory, alongside the Parramatta River at Sydney Olympic Park. Pick your distance
+     and we will see you on the start line. It takes about two minutes.</p>
+</div>
+
+${testBar}
+<div id="err" class="msg"></div>
+
+<div class="step"><b>Your entry</b><i>Step one</i></div>
+<div class="card">
+  <div id="orderList"></div>
+  <div id="draftPanel"></div>
+  <div id="addRow" style="display:none">
+    <button class="ghost" id="addEntry" type="button">+ Add another entry</button>
+  </div>
+</div>
+
+<div id="payStep" style="display:none">
+  <div class="step"><b>Pay</b><i>Last step</i></div>
+  <div class="card">
+    <div class="field">
+      <label for="promo">Promo code (if you have one)</label>
+      <div style="display:flex;gap:8px">
+        <input id="promo" placeholder="Optional" autocapitalize="characters">
+        <button class="ghost" id="applyPromo" type="button">Apply</button>
+      </div>
+      <div id="promoMsg" class="mut small" style="margin-top:6px"></div>
+    </div>
+    <div id="summary"></div>
+    <button class="go" id="pay" type="button">Pay now</button>
+    <div class="mut small" style="text-align:center;margin-top:10px" id="payNote">
+      You will be asked for your email address on the payment page, and your confirmation goes there.
+      Your race number and start wave go up on Find my entry as soon as you have paid — look yourself
+      up any time by last name.
+    </div>
+  </div>
+</div>
+${enterScript()}`;
+  return shell('Enter', 'enter', body, '');
+}
+
+// The entry form's brain. Deliberately plain: no framework, no build step, and
+// no template literals — this whole thing lives inside one on the server and
+// nesting them is how you spend an afternoon chasing a stray backtick.
+function enterScript() {
+  return '<script>' +
+"var CART_KEY = 'run21syd2026cart';" +
+"var C = null;" +
+/* stage: 'build' while a draft entry is being filled in, 'checkout' once there
+   is at least one entry saved and the customer has said they are done. The pay
+   panel does not exist on the page until stage is 'checkout' — nobody sees a
+   total while they are still typing in their partner's name. */
+"var state = { stage:'build', entries:[], draft:null, promo:null, requestId:'' };" +
+"function el(id){ return document.getElementById(id); }" +
+"function fmt(n){ return '$' + (Math.round((Number(n)||0)*100)/100).toFixed(2); }" +
+"function esc(s){ var d = document.createElement('div'); d.textContent = s == null ? '' : s; return d.innerHTML; }" +
+"function distFor(id){ var o = null; C.distances.forEach(function(d){ if(d.id === id) o = d; }); return o; }" +
+"function passFor(c){ var o = null; C.passes.forEach(function(p){ if(p.code === c) o = p; }); return o; }" +
+"function raceFor(c){ var o = null; C.races.forEach(function(r){ if(r.code === c) o = r; }); return o; }" +
+"function priceOf(d){ return (C.prices[d.raceId] || {})[d.pass]; }" +
+"function priceFrom(id){ var lo = null;" +
+"  var row = C.prices[id] || {};" +
+"  Object.keys(row).forEach(function(k){ var v = Number(row[k]); if(!isNaN(v) && (lo === null || v < lo)) lo = v; });" +
+"  return lo === null ? 0 : lo; }" +
+"function protFor(c){ var o = null; C.protection.forEach(function(p){ if(p.code === c) o = p; }); return o; }" +
+
+/* ---- THE CART SURVIVES THE BACK BUTTON ----
+   Saved on every change. Somebody who reaches Shopify, remembers they meant to
+   enter their partner too and hits back finds their list still there. */
+"function save(){ try { localStorage.setItem(CART_KEY, JSON.stringify({ entries:state.entries })); } catch(_){} }" +
+"function load(){ try { var raw = localStorage.getItem(CART_KEY); if(!raw) return; var s = JSON.parse(raw);" +
+"  if(s && Array.isArray(s.entries)){ var ok = s.entries.filter(function(e){ var p = passFor(e.pass); return p && Array.isArray(e.races) && e.races.length === p.n &&" +
+"    e.races.every(function(c){ return !!raceFor(c); }); });" +
+"    if(ok.length){ state.entries = ok; state.stage = 'checkout'; } } } catch(_){} }" +
+"function clearCart(){ try { localStorage.removeItem(CART_KEY); } catch(_){} }" +
+
+"function showErr(m){ var e = el('err'); e.textContent = m; e.className = m ? 'msg bad' : 'msg'; if(m) window.scrollTo({ top:0, behavior:'smooth' }); }" +
+
+/* Minted once and reused on every retry, so a second attempt after a lost
+   response carries the SAME reference and the registration system recognises it
+   rather than entering somebody twice. Cleared only once an order succeeds. */
+"function newId(){ try { if(window.crypto && crypto.randomUUID) return crypto.randomUUID(); } catch(_){}" +
+"  var s = '', c = 'abcdef0123456789'; for(var i=0;i<32;i++) s += c.charAt(Math.floor(Math.random()*16)); return s; }" +
+
+"function newDraft(){ return { raceId:'', pass:'', races:[], protection:'standard'," +
+"  participant:{ firstName:'', lastName:'', gender:'', ageGroup:'', wave:'' } }; }" +
+
+"function startDraft(){ state.draft = newDraft(); state.stage = 'build'; drawAll();" +
+"  el('draftPanel').scrollIntoView({ behavior:'smooth', block:'center' }); }" +
+/* Backing out of a half-filled entry. If there is an order behind it you land
+   on it; if there is not, a fresh blank draft opens, because a page with
+   nothing on it and no way forward is a dead end. */
+"function cancelDraft(){ if(state.entries.length){ state.draft = null; state.stage = 'checkout'; }" +
+"  else { state.draft = newDraft(); state.stage = 'build'; } drawAll(); }" +
+
+"function pillRow(id, list, current){" +
+"  var h = '<div class=\"pills\" id=\"' + id + '\">';" +
+"  list.forEach(function(v){ h += '<button type=\"button\" class=\"pill' + (String(current) === String(v) ? ' on' : '') + '\" data-v=\"' + esc(v) + '\">' + esc(v) + '</button>'; });" +
+"  return h + '</div>'; }" +
+
+"function bindPills(id, cb){ var box = el(id); if(!box) return;" +
+"  var bs = box.querySelectorAll('button');" +
+"  for(var i=0;i<bs.length;i++){ (function(b){ b.onclick = function(){ cb(b.getAttribute('data-v')); drawDraft(); }; })(bs[i]); } }" +
+
+/* THE PHONE FIELD AND ITS COUNTRY PICKER USED TO SIT HERE, along with a copy of
+   the server's E.164 normaliser so the entrant could see what was about to be
+   stored. All three went on 16 September 2026 with the number itself. */
+
+/* ---- THE DRAFT ENTRY ----
+   Unfolds as it is answered. No distance yet and the page is three buttons.
+   Pick one and the entry types appear with real prices on them; pick one of
+   those and the race picker appears; pick the races and the person's details
+   appear. Nobody is ever looking at a question that does not apply yet. */
+"function drawDraft(){ var box = el('draftPanel'); var d = state.draft;" +
+"  if(!d){ box.innerHTML = ''; return; }" +
+"  var h = '<div class=\"draftbox\">';" +
+"  h += '<div class=\"dhead\"><b>' + (state.entries.length ? 'Another entry' : 'Who is running?') + '</b>' +" +
+"    (d.raceId && d.pass ? '<i>' + esc(distFor(d.raceId).label) + ' &middot; ' + esc(passFor(d.pass).label) + '</i>' : '') + '</div>';" +
+
+/* 1. distance */
+"  h += '<div class=\"field\"><label>Your distance</label><div class=\"opts\">';" +
+"  C.distances.forEach(function(x){ h += '<button type=\"button\" class=\"opt' + (d.raceId === x.id ? ' on' : '') + '\" data-dist=\"' + x.id + '\">' +" +
+"    '<span><span class=\"t\">' + esc(x.label) + '</span><span class=\"s\">' + esc(x.sub) + '</span></span>' +" +
+"    '<span class=\"p\">' + (C.passes.length > 1 ? '<span class=\"from\">From</span>' : '') + fmt(priceFrom(x.id)) + '</span></button>'; });" +
+"  h += '</div><div class=\"mut small\" style=\"margin-top:8px\">' +" +
+"    (C.passes.length > 1 ? 'The <b>from</b> price is a single race. Passes cost more and work out cheaper per race. ' : '') +" +
+"    (C.band === 'early' ? 'Early bird pricing is running until ' + esc(C.earlyBirdUntil) + '.' : 'Standard pricing.') + '</div></div>';" +
+
+/* 2. pass */
+"  if(d.raceId && C.passes.length > 1){" +
+"    h += '<div class=\"field\"><label>How many races?</label><div class=\"opts\">';" +
+"    C.passes.forEach(function(p){ h += '<button type=\"button\" class=\"opt' + (d.pass === p.code ? ' on' : '') + '\" data-pass=\"' + p.code + '\">' +" +
+"      '<span><span class=\"t\">' + esc(p.label) + '</span><span class=\"s\">' + esc(p.sub) + '</span></span>' +" +
+"      '<span class=\"p\">' + fmt((C.prices[d.raceId] || {})[p.code]) + '</span></button>'; });" +
+"    h += '</div></div>'; }" +
+
+/* 3. which races */
+"  if(d.raceId && d.pass){ var pass = passFor(d.pass);" +
+"    var need = pass.n;" +
+"    var whole = need >= C.races.length;" +
+"    h += '<div class=\"field\"><label>' + (C.races.length === 1 ? 'Your race' : whole ? 'Your races' : (need === 1 ? 'Which race?' : 'Which ' + need + ' races?')) + '</label><div class=\"opts\">';" +
+"    C.races.forEach(function(r){ var on = d.races.indexOf(r.code) !== -1;" +
+"      h += '<button type=\"button\" class=\"opt' + (on ? ' on' : '') + (whole ? ' locked' : '') + '\"' +" +
+"        (whole ? '' : ' data-race=\"' + r.code + '\"') + '>' +" +
+"        '<span><span class=\"t\">' + esc(r.name) + '</span><span class=\"s\">' + esc(r.date) + '</span></span>' +" +
+"        '<span class=\"p\">' + (on ? '&#10003;' : '') + '</span></button>'; });" +
+"    h += '</div>';" +
+"    if(whole && C.races.length > 1) h += '<div class=\"mut small\" style=\"margin-top:8px\">' + esc(passFor(d.pass).label) + ' covers both races. Nothing to choose.</div>';" +
+"    else if(whole) {}" +
+"    else h += '<div class=\"mut small\" style=\"margin-top:8px\">Chosen ' + d.races.length + ' of ' + need + '.</div>';" +
+"    h += '</div>'; }" +
+
+/* 4. the person */
+"  if(d.raceId && d.pass && d.races.length === passFor(d.pass).n){ var p = d.participant;" +
+"    var waves = C.waves[d.raceId] || [];" +
+"    h += '<div class=\"stack\">';" +
+"    h += '<div class=\"field\"><label>First name</label><input data-f=\"firstName\" value=\"' + esc(p.firstName) + '\" autocomplete=\"given-name\"></div>';" +
+"    h += '<div class=\"field\"><label>Last name</label><input data-f=\"lastName\" value=\"' + esc(p.lastName) + '\" autocomplete=\"family-name\"></div>';" +
+"    h += '<div class=\"field\"><label>Gender</label>' + pillRow('g', C.genders, p.gender) + '</div>';" +
+"    h += '<div class=\"field\"><label>Age group on race day</label>' + pillRow('ag', C.ageGroups, p.ageGroup) + '</div>';" +
+/* NO EMAIL FIELD. It used to sit here, between the age group and the mobile.
+   Shopify's checkout asks for the address and Shopify sends the confirmation,
+   so asking here as well was asking the same person the same question twice and
+   then arguing with them about the answer. */
+
+/* the wave */
+"    h += '<div class=\"field\"><label>Start wave</label>';" +
+"    if(d.raceId === '21') h += '<div class=\"advisory\">' + esc(C.waveBlurb) + '</div>';" +
+"    h += '<div class=\"pills\" id=\"wv\">';" +
+"    waves.forEach(function(w){ h += '<button type=\"button\" class=\"pill' + (p.wave === w.wave ? ' on' : '') + '\" data-v=\"' + esc(w.wave) + '\">' +" +
+"      '<span class=\"t\">' + esc(w.wave) + '</span>' + (w.target ? '<span class=\"s\">' + esc(w.target) + '</span>' : '') + '</button>'; });" +
+"    h += '</div>';" +
+"    if(waves.length === 1) h += '<div class=\"mut small\" style=\"margin-top:8px\">One start time in the ' + esc(distFor(d.raceId).label) + '. Tap it to confirm.</div>';" +
+"    h += '</div>';" +
+"    if(passFor(d.pass).n > 1) h += '<div class=\"mut small\" style=\"margin-bottom:14px\">Your wave applies to every race on your pass. You can change it any time before race day, free.</div>';" +
+"    h += '</div>';" +
+/* 5. protection */
+"    h += '<div class=\"field\"><label>Entry protection</label><div class=\"opts\">';" +
+"    C.protection.forEach(function(pr){ h += '<button type=\"button\" class=\"opt' + (d.protection === pr.code ? ' on' : '') + '\" data-prot=\"' + pr.code + '\">' +" +
+"      '<span><span class=\"t\">' + esc(pr.label) + '</span><span class=\"s\">' + esc(pr.blurb) + '</span></span>' +" +
+"      '<span class=\"p\">' + (pr.price > 0 ? '+' + fmt(pr.price) : 'Free') + '</span></button>'; });" +
+"    h += '</div></div>';" +
+/* BOTH BUTTONS SAVE THIS ENTRY. They only differ in where you land. */
+"    h += '<div class=\"gorow\">' +" +
+"      '<button class=\"go alt\" id=\"draftMore\" type=\"button\">Add another entry</button>' +" +
+"      '<button class=\"go\" id=\"draftDone\" type=\"button\">Go to checkout</button></div>'; }" +
+
+"  if(state.entries.length) h += '<div class=\"cancelrow\"><button id=\"draftCancel\" type=\"button\">Back to my order</button></div>';" +
+"  h += '</div>';" +
+"  box.innerHTML = h;" +
+"  wireDraft(); }" +
+
+/* Text inputs write straight into the draft and do NOT redraw — redrawing while
+   somebody is typing steals their cursor. Buttons redraw, because the answer
+   they give can unfold the next question and focus is on the button anyway. */
+"function wireDraft(){ var box = el('draftPanel'), d = state.draft; if(!d) return; var i;" +
+"  var ds = box.querySelectorAll('[data-dist]');" +
+"  for(i=0;i<ds.length;i++){ (function(b){ b.onclick = function(){ var v = b.getAttribute('data-dist');" +
+"    if(d.raceId !== v){ d.raceId = v; d.participant.wave = ''; " +
+/* One wave in the 10 and the 5, so it is filled in for them — they still see it
+   and can tap it, but nobody is made to choose from a list of one. */
+"      var w = C.waves[v] || []; if(w.length === 1) d.participant.wave = w[0].wave;" +
+"      if(C.passes.length === 1){ d.pass = C.passes[0].code; d.races = (C.passes[0].n >= C.races.length) ? C.races.map(function(r){ return r.code; }).slice(0, C.passes[0].n) : []; } }" +
+"    drawDraft(); }; })(ds[i]); }" +
+"  var ps = box.querySelectorAll('[data-pass]');" +
+"  for(i=0;i<ps.length;i++){ (function(b){ b.onclick = function(){ var v = b.getAttribute('data-pass');" +
+"    d.pass = v; var need = passFor(v).n;" +
+/* A pass covering the whole series fills itself in — there is nothing to pick. */
+"    if(need >= C.races.length) d.races = C.races.map(function(r){ return r.code; });" +
+"    else if(d.races.length > need) d.races = d.races.slice(0, need);" +
+"    drawDraft(); }; })(ps[i]); }" +
+"  var rs = box.querySelectorAll('[data-race]');" +
+"  for(i=0;i<rs.length;i++){ (function(b){ b.onclick = function(){ var v = b.getAttribute('data-race');" +
+"    var need = passFor(d.pass).n, at = d.races.indexOf(v);" +
+"    if(at !== -1) d.races.splice(at, 1);" +
+"    else { if(d.races.length >= need) d.races.shift(); d.races.push(v); }" +
+/* Keep them in race-day order however they were tapped, so the summary and the
+   confirmation email read top to bottom. */
+"    var ordered = []; C.races.forEach(function(r){ if(d.races.indexOf(r.code) !== -1) ordered.push(r.code); }); d.races = ordered;" +
+"    drawDraft(); }; })(rs[i]); }" +
+/* The only text boxes left are the two names. They write straight into the draft
+   and never redraw, because redrawing while somebody is typing steals the
+   cursor. */
+"  var ins = box.querySelectorAll('input[data-f]');" +
+"  for(i=0;i<ins.length;i++){ (function(inp){ inp.addEventListener('input', function(){" +
+"    d.participant[inp.getAttribute('data-f')] = inp.value;" +
+"  }); })(ins[i]); }" +
+"  bindPills('g', function(v){ d.participant.gender = v; });" +
+"  bindPills('ag', function(v){ d.participant.ageGroup = v; });" +
+"  bindPills('wv', function(v){ d.participant.wave = v; });" +
+"  var pr = box.querySelectorAll('[data-prot]');" +
+"  for(i=0;i<pr.length;i++){ (function(b){ b.onclick = function(){ d.protection = b.getAttribute('data-prot'); drawDraft(); }; })(pr[i]); }" +
+"  if(el('draftMore')) el('draftMore').onclick = function(){ commitDraft('another'); };" +
+"  if(el('draftDone')) el('draftDone').onclick = function(){ commitDraft('checkout'); };" +
+"  if(el('draftCancel')) el('draftCancel').onclick = cancelDraft; }" +
+
+/* Checked here so the customer is told which box is empty and where, rather
+   than a single vague complaint back from the server after they hit pay. The
+   server checks every bit of it again anyway and is the one that decides.
+   THERE IS NO EMAIL TEST because there is no email box. */
+"function draftProblem(){ var d = state.draft, p = d.participant;" +
+"  if(!d.raceId) return 'Pick a distance.';" +
+"  if(!d.pass) return 'Pick how many races you are entering.';" +
+"  var need = passFor(d.pass).n;" +
+"  if(d.races.length !== need) return need === 1 ? 'Pick which race you are entering.' : 'Pick ' + need + ' races.';" +
+"  if(!String(p.firstName || '').trim() || !String(p.lastName || '').trim()) return 'We need a first and last name.';" +
+"  if(!p.gender) return 'Choose a gender.';" +
+"  if(!p.ageGroup) return 'Choose an age group.';" +
+"  if(!p.wave) return 'Choose a start wave.';" +
+"  return ''; }" +
+
+"function commitDraft(next){ var bad = draftProblem(); if(bad){ showErr(bad); return; }" +
+"  showErr(''); state.entries.push(state.draft);" +
+"  if(next === 'checkout'){ state.draft = null; state.stage = 'checkout'; }" +
+"  else { state.draft = newDraft(); state.stage = 'build'; }" +
+"  save(); drawAll();" +
+"  var to = (next === 'checkout') ? el('payStep') : el('draftPanel');" +
+"  if(to) to.scrollIntoView({ behavior:'smooth', block:'start' }); }" +
+
+"function removeEntry(i){ var e = state.entries[i];" +
+"  if(!confirm('Take ' + (e.participant.firstName || 'that entry') + ' out of your order?')) return;" +
+"  state.entries.splice(i, 1);" +
+"  if(!state.entries.length){ state.draft = newDraft(); state.stage = 'build'; }" +
+"  save(); drawAll(); }" +
+
+/* The order read back. Every person named, every race listed. This is the bit
+   that catches the entry somebody thought they had added and had not. */
+"function drawOrder(){ var box = el('orderList');" +
+"  if(!state.entries.length){ box.innerHTML = ''; return; }" +
+"  var h = '';" +
+"  state.entries.forEach(function(e, i){ var d = distFor(e.raceId), pass = passFor(e.pass), prot = protFor(e.protection);" +
+"    h += '<div class=\"entry\"><div class=\"hd\"><b>' + esc((e.participant.firstName + ' ' + e.participant.lastName).trim()) + '</b>' +" +
+"      '<span><span class=\"mut small\">' + fmt(priceOf(e) + prot.price) + '</span> ' +" +
+"      '<button class=\"sm danger\" data-rm=\"' + i + '\" type=\"button\">Remove</button></span></div>';" +
+"    h += '<div class=\"who\"><i>' + esc(d.label) + '</i> &middot; ' + esc(pass.label) + '<br>' +" +
+"      e.races.map(function(c){ return esc(raceFor(c).name) + ' <span class=\"mut\">' + esc(raceFor(c).short) + '</span>'; }).join(' &middot; ') + '<br>' +" +
+"      'Start ' + esc(e.participant.wave) + ' &middot; ' + esc(e.participant.ageGroup) + ' &middot; ' + esc(e.participant.gender);" +
+"    if(prot.price > 0) h += '<br><span class=\"mut\">' + esc(prot.label) + ' +' + fmt(prot.price) + '</span>';" +
+"    h += '</div></div>'; });" +
+"  box.innerHTML = h;" +
+"  var rms = box.querySelectorAll('[data-rm]');" +
+"  for(var i=0;i<rms.length;i++){ (function(b){ b.onclick = function(){ removeEntry(Number(b.getAttribute('data-rm'))); }; })(rms[i]); } }" +
+
+/* The running total. Mirrors the server's arithmetic exactly so the number on
+   screen is the number Shopify asks for — but the SERVER decides. These figures
+   are display only and are never sent anywhere. */
+"function totals(){ var goods = 0;" +
+"  state.entries.forEach(function(e){ goods += priceOf(e) + protFor(e.protection).price; });" +
+"  goods = Math.round(goods*100)/100;" +
+"  var disc = 0;" +
+"  if(state.promo){ disc = state.promo.type === 'fixed' ? state.promo.value : goods * state.promo.value / 100;" +
+"    if(disc > goods) disc = goods; disc = Math.round(disc*100)/100; }" +
+"  var sub = Math.round((goods - disc)*100)/100;" +
+"  var fee = Math.round(sub * C.surchargePct * 100)/100;" +
+"  return { goods:goods, disc:disc, sub:sub, fee:fee, total:Math.round((sub + fee)*100)/100 }; }" +
+
+"function drawSummary(){ var box = el('summary'); var m = totals();" +
+"  if(!state.entries.length){ box.innerHTML = ''; return; }" +
+"  var h = '', starts = 0;" +
+"  state.entries.forEach(function(e){ var d = distFor(e.raceId), pass = passFor(e.pass), prot = protFor(e.protection);" +
+"    starts += e.races.length;" +
+"    h += '<div class=\"total\"><span>' + esc(d.label) + ' ' + esc(pass.label) + ' <span class=\"mut\">' + esc(e.participant.firstName) + '</span></span><b>' + fmt(priceOf(e)) + '</b></div>';" +
+"    if(prot.price > 0) h += '<div class=\"total\"><span class=\"mut\">' + esc(prot.label) + '</span><b>' + fmt(prot.price) + '</b></div>'; });" +
+"  if(m.disc > 0) h += '<div class=\"total\"><span>Promo ' + esc(state.promo.code) + '</span><b>&minus;' + fmt(m.disc) + '</b></div>';" +
+"  if(m.fee > 0) h += '<div class=\"total\"><span>Card processing fee (' + (C.surchargePct*100).toFixed(1) + '%)</span><b>' + fmt(m.fee) + '</b></div>';" +
+"  h += '<div class=\"total big\"><span>Total</span><b>' + fmt(m.total) + '</b></div>';" +
+"  h += '<div class=\"mut small\" style=\"padding:6px 0 10px\">' + starts + ' ' + (starts === 1 ? 'start' : 'starts') + ' across ' +" +
+"    state.entries.length + ' ' + (state.entries.length === 1 ? 'entry' : 'entries') + ' &mdash; a race number for each.</div>';" +
+"  box.innerHTML = h;" +
+"  el('pay').textContent = m.total <= 0 ? 'Complete my free entry' : (C.testMode ? 'Submit (test mode)' : 'Pay ' + fmt(m.total) + ' with Shopify'); }" +
+
+"async function applyPromo(){ var code = el('promo').value.trim(); var m = el('promoMsg');" +
+"  if(!code){ state.promo = null; m.textContent = ''; drawSummary(); return; }" +
+"  m.textContent = 'Checking…';" +
+"  var r = await fetch('/api/validate-code', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ code:code }) }).then(function(x){ return x.json(); });" +
+"  if(r.ok){ state.promo = r; m.style.color = 'var(--good)';" +
+"    m.textContent = (r.type === 'fixed' ? fmt(r.value) + ' off' : r.value + '% off') + ' — applied.'; }" +
+"  else { state.promo = null; m.style.color = 'var(--bad)'; m.textContent = r.error || 'That code did not work.'; }" +
+"  drawSummary(); }" +
+
+/* One function decides what is on screen, driven entirely by stage. Nothing
+   else in this file shows or hides a section. */
+"function drawAll(){ drawOrder(); drawDraft(); drawSummary();" +
+"  var checkout = state.stage === 'checkout' && state.entries.length > 0;" +
+"  el('addRow').style.display = checkout ? 'block' : 'none';" +
+"  el('payStep').style.display = checkout ? 'block' : 'none'; }" +
+
+"async function pay(){ showErr('');" +
+"  if(!state.entries.length){ showErr('Add an entry before you pay.'); return; }" +
+"  if(state.stage !== 'checkout'){ showErr('Finish the entry you are part-way through first.'); return; }" +
+"  if(!state.requestId) state.requestId = newId();" +
+"  var body = { requestId:state.requestId, entries:state.entries, promo:state.promo ? state.promo.code : '' };" +
+"  var btn = el('pay'); var was = btn.textContent; btn.disabled = true; btn.textContent = 'Just a moment…';" +
+"  try {" +
+"    var r = await fetch('/api/checkout', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify(body) }).then(function(x){ return x.json(); });" +
+"    if(r.ok && r.redirect){ clearCart(); state.requestId = ''; location.href = r.redirect; return; }" +
+"    showErr(r.error || 'That did not go through. Have another go — you will not be entered twice.');" +
+"  } catch(err){ showErr('Something went wrong. Have another go — you will not be entered twice.'); }" +
+"  btn.disabled = false; btn.textContent = was; }" +
+
+"async function boot(){ C = await fetch('/api/config').then(function(r){ return r.json(); });" +
+"  load();" +
+"  if(!state.entries.length){ state.draft = newDraft(); state.stage = 'build'; }" +
+"  drawAll();" +
+"  el('addEntry').onclick = startDraft;" +
+"  el('applyPromo').onclick = applyPromo;" +
+"  el('promo').addEventListener('keydown', function(e){ if(e.key === 'Enter'){ e.preventDefault(); applyPromo(); } });" +
+"  el('pay').onclick = pay; }" +
+"boot();" +
+'</script>';
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// PAGE: LOOKUP  ( /lookup  and  /embed/lookup )
+//
+// ONE DESIGN, TWO DOORS. /lookup is the full page; /embed/lookup is the same
+// widget with the page furniture stripped off, built to sit in an iframe on the
+// Run 21 Shopify site. They share every line of code, because the moment there
+// are two lookup designs in this file one of them stops getting updated.
+//
+// THE SMITH RULE, this build's version: name, race, distance, wave and bib.
+// No email, no phone, no age group — AND NO ORDER NUMBER. It was on here at
+// first because the brief's worked example has Scotty reading his order number
+// off the lookup; Freddo pulled it, August 2026. Do not put it back.
+//
+// That leaves the EMAIL ADDRESS as the way into Manage my registration, which is
+// the better door anyway — the entrant already knows it, and the link only ever
+// goes to the address on the entry. The direct link in the confirmation email is
+// the other way in.
+//
+// The manage button carries target="_top" so it breaks out of the iframe when
+// this is embedded on Shopify, and points at MANAGE_URL rather than at this
+// Worker's own /manage.
+// ═══════════════════════════════════════════════════════════════════════════
+function lookupWidget() {
+  return `
+<div class="lk">
+  <div class="lk-head">
+    <h2>Run 21 Sydney — Find my entry</h2>
+    <p>Check your race number and start wave</p>
+  </div>
+  <div class="lk-body">
+    <p class="lk-step">Enter your last name or bib number</p>
+    <input id="lkQ" placeholder="Smith" autocomplete="off" autocapitalize="words">
+    <button class="lk-go" id="lkGo" type="button">Search now</button>
+    <div id="lkOut"></div>
+  </div>
+</div>
+<script>
+var MANAGE_HREF = ${JSON.stringify(MANAGE_URL)};
+function lkEl(id){ return document.getElementById(id); }
+function lkEsc(s){ var d = document.createElement('div'); d.textContent = s == null ? '' : s; return d.innerHTML; }
+
+/* Tell the parent page how tall we are so the iframe can grow instead of
+   scrolling inside itself. Harmless when not embedded — a postMessage to
+   yourself goes nowhere and nothing listens. */
+function lkHeight(){
+  try {
+    var h = document.documentElement.scrollHeight;
+    if(window.parent && window.parent !== window) window.parent.postMessage({ run21sydHeight: h }, '*');
+  } catch(_){}
+}
+
+function lkSay(msg){ lkEl('lkOut').innerHTML = '<div class="lk-none">' + lkEsc(msg) + '</div>'; lkHeight(); }
+
+function lkCell(label, value){
+  var v = String(value == null ? '' : value).trim();
+  return '<div class="lk-cell"><div class="l">' + lkEsc(label) + '</div>' +
+    '<div class="v' + (v ? '' : ' tbc') + '">' + lkEsc(v || 'TBC') + '</div></div>';
+}
+
+async function lkSearch(){
+  var q = lkEl('lkQ').value.trim();
+  if(!q){ lkSay('Type your last name to search for.'); return; }
+  var btn = lkEl('lkGo'); btn.disabled = true; btn.textContent = 'Searching…';
+  try {
+    var r = await fetch('/api/lookup?q=' + encodeURIComponent(q)).then(function(x){ return x.json(); });
+    var hits = (r.ok && r.results) ? r.results : [];
+    if(!hits.length){
+      lkSay('Nobody by that name yet. Try a different spelling, or the other name on the entry.');
+    } else {
+      lkEl('lkOut').innerHTML =
+        '<p class="lk-count">' + hits.length + ' ' + (hits.length === 1 ? 'entry' : 'entries') + ' found.</p>' +
+        '<div class="lk-results">' + hits.map(function(p){
+          return '<div class="lk-card">' +
+            '<div class="lk-bib"><div class="l">Bib</div><div class="n">' + lkEsc(p.bib || 'TBC') + '</div></div>' +
+            '<div class="lk-name">' + lkEsc((p.fname || '') + ' ' + (p.lname || '')) + '</div>' +
+            '<div class="lk-sub">' + lkEsc(p.raceDate || '') + '</div>' +
+            '<div class="lk-detail">' +
+              lkCell('Race', p.raceName) +
+              lkCell('Distance', p.distance) +
+              lkCell('Start', p.wave) +
+            '</div>' +
+          
+          '</div>';
+        }).join('') + '</div>';
+      lkHeight();
+    }
+  } catch(err){
+    lkSay('That did not come through. Give it another go in a moment.');
+  }
+  btn.disabled = false; btn.textContent = 'Search now';
+  lkHeight();
+}
+
+lkEl('lkGo').onclick = lkSearch;
+lkEl('lkQ').addEventListener('keydown', function(e){ if(e.key === 'Enter') lkSearch(); });
+if(window.ResizeObserver) new ResizeObserver(lkHeight).observe(document.body);
+window.addEventListener('load', lkHeight);
+lkHeight();
+</script>`;
+}
+
+function pageLookup() {
+  return shell('Find my entry', 'lookup', `
+<div class="hero">
+  <div class="date">Find my entry</div>
+  <h1>Check you're entered.</h1>
+  <p>Search your last name or your bib number. If you hold a series pass you will see a separate
+     entry, and a separate race number, for each of the two races.</p>
+</div>
+${lookupWidget()}`, '');
+}
+
+function pageLookupEmbed() {
+  return shell('Find my entry', 'lookup', lookupWidget(), 'embed');
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// PAGE: MANAGE MY REGISTRATION  ( /manage  and  /manage?t=token )
+//
+// TWO SCREENS, ONE URL. No token in the address and you get the request form.
+// A token and you get the entrant's own entries, with what they may change.
+//
+// WE NEVER CONFIRM OR DENY that an order number exists. Whatever is typed, the
+// same sentence comes back — so this page cannot be used to find out who is
+// entered, and a wrong guess tells the guesser nothing.
+//
+// The link in the email is the only door. It is reusable and it stays live
+// until race day.
+// ═══════════════════════════════════════════════════════════════════════════
+function pageManage(token, embed) {
+  const hero = embed ? `
+<div class="mg"><div class="mg-head">
+  <h2>Manage my registration</h2>
+  <p>Change your wave &middot; change down a distance</p>
+</div><div class="mg-body">` : `
+<div class="hero">
+  <div class="date">Manage my registration</div>
+  <h1>Change your wave. Change down a distance.</h1>
+  <p>Both are free, you keep your race number, and you can do it as often as you like right up
+     until race day. Anything that costs money — moving up a distance — needs the race office.</p>
+</div>`;
+  const body = `
+${hero}
+
+<div id="err" class="msg"></div>
+<div id="ok" class="msg"></div>
+
+<div id="askPanel" class="${embed ? '' : 'card'}" style="display:none">
+  ${embed ? '' : '<h2>Find your entry</h2>'}
+  <div class="field">
+    <label for="ident">Your email address</label>
+    <input id="ident" type="email" placeholder="you@example.com.au" autocomplete="email">
+    <div class="mut small" style="margin-top:6px">The address you paid with — the one Shopify sent your
+      confirmation to. Your order number works too; it is at the top of that email.</div>
+  </div>
+  <button class="go" id="send" type="button">Email me my link</button>
+  <p class="mut small" style="margin-bottom:0">We send the link to the email address on the entry — not to the
+    address you type here. That is what keeps somebody else out of your registration.</p>
+</div>
+
+<div id="loadPanel" style="display:none">
+  <div class="${embed ? '' : 'card'}"><h2 id="who">Your entries</h2><div id="entries" class="mut">Loading…</div></div>
+</div>
+${embed ? '</div></div>' : ''}
+${manageScript(token)}`;
+  return shell('Manage my registration', 'manage', body, embed ? 'embed' : '');
+}
+
+function manageScript(token) {
+  return '<script>' +
+"var TOKEN = " + JSON.stringify(clean(token, 64)) + ";" +
+"var DATA = null;" +
+"function el(id){ return document.getElementById(id); }" +
+"function esc(s){ var d = document.createElement('div'); d.textContent = s == null ? '' : s; return d.innerHTML; }" +
+"function showErr(m){ var e = el('err'); e.textContent = m; e.className = m ? 'msg bad' : 'msg'; if(m) window.scrollTo({ top:0, behavior:'smooth' }); }" +
+"function showOk(m){ var e = el('ok'); e.innerHTML = m; e.className = m ? 'msg good' : 'msg'; if(m) window.scrollTo({ top:0, behavior:'smooth' }); }" +
+
+"async function sendLink(){ var v = el('ident').value.trim();" +
+"  if(!v){ showErr('Type the email address you entered with, or your order number.'); return; }" +
+"  showErr(''); var b = el('send'); b.disabled = true; b.textContent = 'Sending…';" +
+"  try {" +
+"    var r = await fetch('/api/manage/request', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ identifier:v }) }).then(function(x){ return x.json(); });" +
+"    if(r.ok){ showOk(r.message || 'If that order number or email address is registered, we have emailed a link to the address on the entry.'); }" +
+"    else showErr(r.error || 'That did not go through.');" +
+"  } catch(e){ showErr('That did not go through. Give it another go in a moment.'); }" +
+"  b.disabled = false; b.textContent = 'Email me my link'; }" +
+
+"async function loadEntries(){" +
+"  var r = await fetch('/api/manage/load', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ token:TOKEN }) }).then(function(x){ return x.json(); });" +
+"  if(!r.ok){ el('loadPanel').style.display = 'none'; el('askPanel').style.display = 'block';" +
+"    showErr(r.error || 'That link is not valid any more. Ask for a new one below.'); return; }" +
+"  DATA = r; el('who').textContent = r.name + ' — order ' + r.order;" +
+"  draw(); }" +
+
+"function draw(){ var box = el('entries'); var h = '';" +
+"  DATA.entries.forEach(function(e, i){" +
+"    h += '<div class=\"entry\"><div class=\"hd\"><b>' + esc(e.raceName) + '</b>' +" +
+"      '<span class=\"mut small\">' + esc(e.raceDate) + '</span></div>';" +
+"    h += '<div class=\"who\">Bib <i>' + esc(e.bib) + '</i> &middot; <i>' + esc(e.distance) + '</i> &middot; start <i>' + esc(e.wave || 'TBC') + '</i><br>' + esc(e.pass) + '</div>';" +
+"    if(e.closed){ h += '<div class=\"mut small\" style=\"margin-top:10px\">This race has been and gone, or it is today — changes are closed.</div>'; }" +
+"    else {" +
+"      if(e.canChangeWave){ h += '<div class=\"field\" style=\"margin-top:14px\"><label>Change your start wave</label><div class=\"pills\" id=\"w' + i + '\">';" +
+"        e.waves.forEach(function(w){ h += '<button type=\"button\" class=\"pill' + (e.wave === w.wave ? ' on' : '') + '\" data-w=\"' + esc(w.wave) + '\">' +" +
+"          '<span class=\"t\">' + esc(w.wave) + '</span>' + (w.target ? '<span class=\"s\">' + esc(w.target) + '</span>' : '') + '</button>'; });" +
+"        h += '</div></div>'; }" +
+"      else h += '<div class=\"mut small\" style=\"margin-top:12px\">There is one start time in the ' + esc(e.distance) + ', so there is no wave to change.</div>';" +
+"      if(e.canChangeDistance){ h += '<div class=\"field\"><label>Change down a distance</label><div class=\"pills\" id=\"d' + i + '\">';" +
+"        e.downTo.forEach(function(d){ h += '<button type=\"button\" class=\"pill\" data-d=\"' + esc(d.id) + '\">Move to ' + esc(d.label) + '</button>'; });" +
+"        h += '</div><div class=\"mut small\" style=\"margin-top:8px\">Free, and you keep bib ' + esc(e.bib) + '. There is no refund of the difference, and you cannot move back up here.</div></div>'; }" +
+"    }" +
+"    h += '</div>'; });" +
+"  box.innerHTML = h;" +
+"  DATA.entries.forEach(function(e, i){ var b, j;" +
+"    var wb = el('w' + i); if(wb){ b = wb.querySelectorAll('[data-w]');" +
+"      for(j=0;j<b.length;j++){ (function(x){ x.onclick = function(){ change(e, { wave: x.getAttribute('data-w') }); }; })(b[j]); } }" +
+"    var db = el('d' + i); if(db){ b = db.querySelectorAll('[data-d]');" +
+"      for(j=0;j<b.length;j++){ (function(x){ x.onclick = function(){" +
+"        var to = x.getAttribute('data-d');" +
+"        if(!confirm('Move your ' + e.raceName + ' entry down to the ' + to + ' KM? This is free, you keep bib ' + e.bib + ', and there is no refund of the difference.')) return;" +
+"        change(e, { raceId: to }); }; })(b[j]); } } }); }" +
+
+"async function change(entry, what){ showErr(''); showOk('');" +
+"  var body = { token:TOKEN, race:entry.race, bib:entry.bib };" +
+"  if(what.wave) body.wave = what.wave;" +
+"  if(what.raceId) body.raceId = what.raceId;" +
+"  el('entries').innerHTML = '<div class=\"mut\">Saving…</div>';" +
+"  try {" +
+"    var r = await fetch('/api/manage/change', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify(body) }).then(function(x){ return x.json(); });" +
+"    if(r.ok){ showOk(esc(r.message)); await loadEntries(); }" +
+"    else { showErr(r.error || 'That change did not go through.'); await loadEntries(); }" +
+"  } catch(e){ showErr('That did not go through. Give it another go in a moment.'); await loadEntries(); } }" +
+
+"if(TOKEN){ el('loadPanel').style.display = 'block'; loadEntries(); }" +
+"else { el('askPanel').style.display = 'block'; }" +
+"if(el('send')) el('send').onclick = sendLink;" +
+"if(el('ident')) el('ident').addEventListener('keydown', function(e){ if(e.key === 'Enter') sendLink(); });" +
+'</script>';
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// PAGE: THANKS  ( /thanks )
+// Only comp and test entries land here. A card payer lands on SHOPIFY'S
+// thank-you page — but on this build they still get OUR confirmation email,
+// because Shopify's cannot carry the race numbers or the manage link.
+// ═══════════════════════════════════════════════════════════════════════════
+function pageThanks(ref, mode) {
+  const isTest = mode === 'test';
+  const testNote = isTest ? `
+<div class="testbar"><b>Test entry — no money changed hands</b>
+  This order went through in test mode. Shopify was never contacted and nothing was charged.
+  It is stamped TEST in the spreadsheet. Delete it whenever you like.
+</div>` : '';
+  const body = `
+<div class="hero">
+  <div class="date">${esc(EVENT.name)}</div>
+  <h1>You're in.</h1>
+  <p>Your race number is issued — one for each race if you hold a series pass. Look it up any time
+     under Find my entry, using the last name on the entry.</p>
+</div>
+${testNote}
+<div class="card">
+  <div class="total"><span>Reference</span><b>${esc(ref || '\u2014')}</b></div>
+  <div class="total"><span>Event</span><b>${esc(EVENT.name)}</b></div>
+</div>
+<div class="card">
+  <p style="margin-top:0" class="mut">Need to change your start wave or drop to a shorter distance? That is
+     free and you keep your race number. Comp and test entries carry no email address, so Manage my
+     registration cannot find them on their own — the race office can make that change for you, or add
+     an address to the entry so <a href="${esc(MANAGE_URL)}">Manage my registration</a> works.</p>
+  <a href="/" style="text-decoration:none"><button class="go" type="button">Enter somebody else</button></a>
+</div>`;
+  return shell("You're in", 'enter', body, '');
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// PAGE: DASHBOARD  ( /dashboard )   — light red, staff only.
+//
+// ONE SHARED PASSWORD, as the brief asks. The RECEIVER holds it, so changing it
+// is a one-line edit in the Apps Script — nothing here to redeploy.
+//
+// Because it is shared, the changes log records "organiser" rather than a name.
+// If who-did-what ever matters, the XRACE emailed-code model is the upgrade.
+// ═══════════════════════════════════════════════════════════════════════════
+function pageDashboard() {
+  const body = `
+<div id="gate" class="card" style="max-width:420px;margin:40px auto">
+  <h2>Staff sign-in</h2>
+  <div id="gateMsg" class="msg"></div>
+  <div class="field">
+    <label for="gPw">Dashboard password</label>
+    <input id="gPw" type="password" autocomplete="current-password">
+  </div>
+  <button class="go" id="gGo" type="button">Sign in</button>
+</div>
+
+<div id="dash" style="display:none">
+<div class="dl">
+  <div class="hd"><b>Downloads</b><i>Copy → paste straight into Excel</i></div>
+  <div class="btns">
+    <button class="dlbtn" data-dl="startlist" type="button">Start list</button>
+    <button class="dlbtn" data-dl="waves" type="button">Wave counts</button>
+    <button class="dlbtn" data-dl="mailchimp" type="button">Mailchimp list</button>
+    <button class="dlbtn" data-dl="export" type="button">Everything</button>
+    <button class="dlbtn raw" id="rawFile" type="button">&#8599; Raw file</button>
+  </div>
+</div>
+
+<div class="hero">
+  <div class="date">Operator dashboard</div>
+  <h1>${esc(EVENT.name)}</h1>
+  <p>Two races, November and December 2026. <button class="sm" id="signOut" type="button" style="margin-left:8px">Sign out</button></p>
+</div>
+
+<div id="msg" class="msg"></div>
+<div class="kpis" id="kpis"></div>
+
+<div class="two">
+  <div>
+    <div class="card"><h2>By race</h2><div id="breakdown" class="mut">Loading…</div></div>
+
+    <div class="card">
+      <h2>Waves</h2>
+      <p class="mut small" style="margin-top:0">Chosen by the entrant at registration. The half marathon has
+        seven; the 10 and the 5 have one each.</p>
+      <div class="pills" id="waveScope" style="margin-bottom:14px"></div>
+      <div id="waves" class="mut">Loading…</div>
+    </div>
+
+    <div class="card"><h2>Latest entries</h2><div id="recent" class="mut">Loading…</div></div>
+
+    <div class="card">
+      <h2>Changes log</h2>
+      <p class="mut small" style="margin-top:0">Every wave and distance change, whoever made it. Search by name
+        or bib number.</p>
+      <div style="display:flex;gap:8px;margin-bottom:12px"><input id="cq" placeholder="Name or bib"><button class="ghost" id="cgo" type="button">Search</button></div>
+      <div id="changes" class="mut">Loading…</div>
+    </div>
+  </div>
+
+  <div>
+    <div class="card">
+      <h2>Find someone</h2>
+      <p class="mut small" style="margin-top:0">Searches names, emails, phones, order numbers and bibs. A series
+        pass holder is one result per race.</p>
+      <div style="display:flex;gap:8px;margin-bottom:12px"><input id="fq" placeholder="Name, email, order or bib"><button class="ghost" id="fgo" type="button">Search</button></div>
+      <div id="found"></div>
+    </div>
+
+    <div class="card">
+      <h2>Bibs</h2>
+      <p class="mut small" style="margin-top:0"><b>One bib per person per race</b> — a two series pass takes
+        two numbers, one from each tab, the moment it is paid. <b>Renumber</b> closes the gaps left by
+        withdrawals and re-sorts by entry order. <b>Second run</b> sends new entries to the offset; existing
+        bibs never move. Single numbers are editable from Find someone.</p>
+      <div id="bibs" class="mut">Loading…</div>
+    </div>
+
+    <div class="card">
+      <h2>Promo codes</h2>
+      <p class="mut small" style="margin-top:0">Discounts apply to the entry fee and protection — which on this
+        build is everything there is.</p>
+      <div id="codes" class="mut">Loading…</div>
+      <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap"><button class="sm" id="addCode" type="button">Add a code</button><button class="sm" id="saveCodes" type="button">Save codes</button></div>
+    </div>
+
+    <div class="card"><h2>Pricing</h2><div id="pricing" class="mut">Loading…</div></div>
+  </div>
+</div>
+
+<div class="backdrop" id="dlgate">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="dlTitle">
+    <h2 id="dlTitle">Start list</h2>
+    <p class="lead" id="dlLead">Hit Copy, then paste straight into a spreadsheet.</p>
+    <div class="count" id="dlCount">—</div>
+    <div class="pre" id="dlPre">Loading…</div>
+    <div class="row" style="margin-top:18px">
+      <button class="ghost" id="dlClose" type="button">Close</button>
+      <button class="dlbtn raw" id="dlSave" type="button">Save .csv</button>
+      <button class="go" id="dlCopy" type="button">Copy</button>
+    </div>
+  </div>
+</div>
+</div>
+${dashScript()}`;
+  return shell('Dashboard', 'dashboard', body, 'admin');
+}
+
+function dashScript() {
+  return '<script>' +
+"var RACES = " + JSON.stringify(RACES) + ";" +
+"var DISTANCES = " + JSON.stringify(DISTANCES) + ";" +
+"var PASSES = " + JSON.stringify(PASSES) + ";" +
+"var GENDERS = " + JSON.stringify(GENDERS) + ";" +
+"var AGE_GROUPS = " + JSON.stringify(AGE_GROUPS) + ";" +
+"var WAVES = " + JSON.stringify(WAVES) + ";" +
+"var SESS_KEY = 'run21syd2026sess';" +
+"var session = '', codes = [], pricing = null, sheetUrl = '', waveScope = 'all';" +
+"var DL = { tsv:'', name:'' };" +
+/* Tabs and newlines from char codes. Escape sequences inside a server-rendered
+   template literal get eaten before they reach the browser — a lesson already
+   learned the hard way on other builds. */
+"var TAB = String.fromCharCode(9), NL = String.fromCharCode(10), CR = String.fromCharCode(13), BOM = String.fromCharCode(65279);" +
+"function el(id){ return document.getElementById(id); }" +
+"function esc(s){ var d = document.createElement('div'); d.textContent = s == null ? '' : s; return d.innerHTML; }" +
+"function fmt(n){ return '$' + (Math.round((Number(n)||0)*100)/100).toFixed(2); }" +
+"function say(m, good){ var e = el('msg'); e.textContent = m; e.className = m ? ('msg ' + (good ? 'good' : 'bad')) : 'msg'; if(m) window.scrollTo({ top:0, behavior:'smooth' }); }" +
+"function gsay(m){ var e = el('gateMsg'); e.textContent = m; e.className = m ? 'msg bad' : 'msg'; }" +
+
+/* ---- SIGN-IN ---- */
+"async function signIn(){ var pw = el('gPw').value;" +
+"  if(!pw){ gsay('Type the password.'); return; }" +
+"  var r = await fetch('/api/auth/password', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ password:pw }) }).then(function(x){ return x.json(); });" +
+"  if(!r.ok){ gsay(r.error || 'That password did not work.'); return; }" +
+"  session = r.session; try { localStorage.setItem(SESS_KEY, r.session); } catch(_){}" +
+"  openDash(); }" +
+"function openDash(){ el('gate').style.display = 'none'; el('dash').style.display = 'block';" +
+"  loadSummary(); loadWaves(); loadBibs(); loadCodes(); loadPricing(); loadChanges(); }" +
+"function signOut(){ session = ''; try { localStorage.removeItem(SESS_KEY); } catch(_){} location.reload(); }" +
+
+"async function api(action, extra){" +
+"  var body = Object.assign({ action:action, session:session }, extra || {});" +
+"  var r = await fetch('/api/dash', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify(body) });" +
+"  var out = await r.json();" +
+"  if(r.status === 401){ signOut(); return { ok:false, error:'Signed out.' }; }" +
+"  return out; }" +
+
+/* ---- DOWNLOADS ---- */
+"function openDl(title, lead){ el('dlTitle').textContent = title;" +
+"  el('dlLead').textContent = lead || 'Hit Copy, then paste straight into a spreadsheet.';" +
+"  el('dlCount').textContent = 'Loading…'; el('dlPre').textContent = 'Loading…';" +
+"  el('dlCopy').disabled = true; el('dlgate').className = 'backdrop on'; }" +
+"function fillDl(tsv, name){ DL.tsv = tsv; DL.name = name;" +
+"  var lines = tsv.split(NL), rows = Math.max(lines.length - 1, 0);" +
+"  el('dlCount').textContent = rows + ' row' + (rows === 1 ? '' : 's') + ' · ' + (lines[0] || '').split(TAB).length + ' columns';" +
+"  el('dlPre').textContent = lines.slice(0, 21).join(NL) + (lines.length > 21 ? NL + '… (' + (lines.length - 21) + ' more rows — Copy takes the lot)' : '');" +
+"  el('dlCopy').disabled = false; }" +
+"function closeDl(){ el('dlgate').className = 'backdrop'; }" +
+"function toTsv(header, rows){ return [header.join(TAB)].concat(rows.map(function(r){" +
+"  return r.map(function(c){ return String(c == null ? '' : c).split(TAB).join(' ').split(NL).join(' ').split(CR).join(' '); }).join(TAB); })).join(NL); }" +
+
+"async function doDownload(kind){" +
+"  if(kind === 'startlist'){ openDl('Start list', 'Bib order, race by race. One line per person per race.');" +
+"    var r = await api('dash-startlist', { sheet:'all' }); if(!r.ok){ closeDl(); say(r.error); return; }" +
+"    fillDl(toTsv(['RACE','RACE DAY','BIB','NAME','DISTANCE','WAVE','GENDER','AGE GROUP','PASS']," +
+"      r.list.map(function(x){ return [x.race, x.date, x.bib, x.name, x.distance, x.wave, x.gender, x.ageGroup, x.pass]; })), 'run21syd-startlist');" +
+"  } else if(kind === 'waves'){ openDl('Wave counts', 'How many are starting in each wave.');" +
+"    var r2 = await api('dash-waves', { sheet:waveScope }); if(!r2.ok){ closeDl(); say(r2.error); return; }" +
+"    var rows = []; r2.distances.forEach(function(d){ d.waves.forEach(function(w){ rows.push([d.distance, w.wave, w.target, w.count]); }); });" +
+"    fillDl(toTsv(['DISTANCE','WAVE','TARGET','COUNT'], rows), 'run21syd-waves');" +
+"  } else if(kind === 'mailchimp'){ openDl('Mailchimp list', 'One row per unique email address.');" +
+"    var r3 = await api('dash-mailchimp'); if(!r3.ok){ closeDl(); say(r3.error); return; }" +
+"    fillDl(toTsv(['EMAIL','FIRST NAME','LAST NAME','DISTANCE','PASS']," +
+"      r3.list.map(function(x){ return [x.email, x.fname, x.lname, x.distance, x.pass]; })), 'run21syd-mailchimp');" +
+"  } else { openDl('Everything', 'Every column, every person, both races.');" +
+"    var r4 = await api('dash-export', { sheet:'all' }); if(!r4.ok){ closeDl(); say(r4.error); return; }" +
+"    fillDl(r4.tsv, 'run21syd-export'); } }" +
+
+"async function copyDl(){ var btn = el('dlCopy');" +
+"  try { await navigator.clipboard.writeText(DL.tsv); btn.textContent = '✓ Copied — now paste into Excel'; btn.className = 'go copied';" +
+"    setTimeout(function(){ btn.textContent = 'Copy'; btn.className = 'go'; }, 2600);" +
+"  } catch(e){ var r = document.createRange(); r.selectNodeContents(el('dlPre'));" +
+"    var s = window.getSelection(); s.removeAllRanges(); s.addRange(r); btn.textContent = 'Selected — press Ctrl+C'; } }" +
+/* A UTF-8 BOM on the front, or Excel turns every em-dash into mojibake. */
+"function saveDl(){ var csv = DL.tsv.split(NL).map(function(line){" +
+"    return line.split(TAB).map(function(c){ return '\"' + String(c).split('\"').join('\"\"') + '\"'; }).join(','); }).join(NL);" +
+"  var a = document.createElement('a');" +
+"  a.href = URL.createObjectURL(new Blob([BOM + csv], { type:'text/csv;charset=utf-8' }));" +
+"  a.download = DL.name + '.csv'; a.click(); }" +
+
+/* ---- PANELS ---- */
+"function kpi(n, l){ return '<div class=\"kpi\"><div class=\"n\">' + n + '</div><div class=\"l\">' + l + '</div></div>'; }" +
+"async function loadSummary(){ var r = await api('dash-summary'); if(!r.ok){ say(r.error || 'Could not load the summary.'); return; }" +
+"  sheetUrl = r.sheetUrl; var s = r.stats;" +
+/* STARTS is rows — bodies on start lines. PEOPLE is humans. On this build they
+   are never equal, and both matter: the pack-out counts starts, the mailing
+   list counts people. */
+"  el('kpis').innerHTML = kpi(s.starts, 'Starts') + kpi(s.people, 'People') +" +
+"    kpi(s.singles, 'Single entries') + kpi(s.twos, 'Two series') +" +
+"    kpi(s.today, 'Today') + kpi(s.last7, 'Last 7 days');" +
+"  el('breakdown').innerHTML = '<table><tbody>' + r.breakdown.map(function(b){" +
+"    return '<tr><td><b>' + esc(b.name) + '</b><br><span class=\"mut small\">' + esc(b.date) + '</span></td>' +" +
+"      '<td class=\"mut small\">' + b.items.map(function(i){ return esc(i.label) + ' ' + i.count; }).join('<br>') + '</td>' +" +
+"      '<td style=\"text-align:right\"><b>' + b.starts + '</b><br><span class=\"mut small\">starts</span></td></tr>'; }).join('') + '</tbody></table>';" +
+"  el('recent').innerHTML = r.recent.length ? ('<table><tbody>' + r.recent.map(function(x){" +
+"    return '<tr><td><b>' + esc(x.fname + ' ' + x.lname) + '</b><br><span class=\"mut small\">' + esc(x.distance) + ' · ' + esc(x.pass) + '</span></td>' +" +
+"      '<td class=\"mut small\">' + esc(x.race) + '<br>bib ' + esc(x.bib) + '</td>' +" +
+"      '<td class=\"mut small\">' + esc(x.when) + '</td>' +" +
+"      '<td style=\"text-align:right\" class=\"mut small\">' + (x.amount ? fmt(x.amount) : esc(x.method || '')) + '</td></tr>'; }).join('') + '</tbody></table>')" +
+"    : '<span class=\"mut\">Nothing yet.</span>'; }" +
+
+"function drawWaveScope(){ var h = '<button type=\"button\" class=\"pill sm' + (waveScope === 'all' ? ' on' : '') + '\" data-ws=\"all\">Every race</button>';" +
+"  RACES.forEach(function(r){ h += '<button type=\"button\" class=\"pill sm' + (waveScope === r.code ? ' on' : '') + '\" data-ws=\"' + r.code + '\">' + esc(r.name) + '</button>'; });" +
+"  el('waveScope').innerHTML = h;" +
+"  var bs = el('waveScope').querySelectorAll('[data-ws]');" +
+"  for(var i=0;i<bs.length;i++){ (function(b){ b.onclick = function(){ waveScope = b.getAttribute('data-ws'); drawWaveScope(); loadWaves(); }; })(bs[i]); } }" +
+
+"async function loadWaves(){ drawWaveScope(); var r = await api('dash-waves', { sheet:waveScope });" +
+"  if(!r.ok){ el('waves').textContent = r.error || 'Could not load the waves.'; return; }" +
+"  el('waves').innerHTML = r.distances.map(function(d){" +
+"    if(!d.total) return '<h3>' + esc(d.distance) + '</h3><span class=\"mut small\">Nobody yet.</span>';" +
+"    return '<h3>' + esc(d.distance) + ' <span class=\"mut small\">' + d.total + '</span></h3>' +" +
+"      '<table><tbody>' + d.waves.map(function(w){" +
+"        return '<tr><td>' + esc(w.wave) + (w.target ? ' <span class=\"mut small\">' + esc(w.target) + '</span>' : '') +" +
+"          (w.odd ? ' <span class=\"mut small\">(not on the list)</span>' : '') + '</td>' +" +
+"          '<td style=\"text-align:right\"><b>' + w.count + '</b></td></tr>'; }).join('') + '</tbody></table>'; }).join(''); }" +
+
+"async function loadChanges(){ var r = await api('dash-changes', { q: el('cq') ? el('cq').value.trim() : '' });" +
+"  if(!r.ok){ el('changes').textContent = r.error || 'Could not load the changes log.'; return; }" +
+"  if(!r.count){ el('changes').innerHTML = '<span class=\"mut\">Nothing changed yet.</span>'; return; }" +
+"  el('changes').innerHTML = '<table><thead><tr><th>Who</th><th>What</th><th>When</th></tr></thead><tbody>' +" +
+"    r.list.map(function(x){ return '<tr><td><b>' + esc(x.fname + ' ' + x.lname) + '</b><br><span class=\"mut small\">bib ' + esc(x.bib) + ' · ' + esc(x.race) + '</span></td>' +" +
+"      '<td>' + esc(x.what) + '<br><span class=\"mut small\">' + esc(x.from || '—') + ' → ' + esc(x.to) + '</span></td>' +" +
+"      '<td class=\"mut small\">' + esc(x.when) + '<br>' + esc(x.by) + '</td></tr>'; }).join('') + '</tbody></table>'; }" +
+
+/* ---- FIND, EDIT, WITHDRAW ---- */
+"var LABELS = { BIB:'Bib', RACE_ID:'Distance', WAVE:'Wave', FNAME:'First name', LNAME:'Last name'," +
+"  GENDER:'Gender', AGEGROUP:'Age group', EMAIL:'Email', PHONE:'Phone', NOTES:'Notes' };" +
+"var VALS = { BIB:'bib', RACE_ID:'raceId', WAVE:'wave', FNAME:'fname', LNAME:'lname'," +
+"  GENDER:'gender', AGEGROUP:'ageGroup', EMAIL:'email', PHONE:'phone', NOTES:'notes' };" +
+"function selectFor(id, list, current){ return '<select id=\"' + id + '\"><option value=\"\"' + (current ? '' : ' selected') + '>—</option>' +" +
+"  list.map(function(v){ return '<option value=\"' + esc(v) + '\"' + (String(current) === String(v) ? ' selected' : '') + '>' + esc(v) + '</option>'; }).join('') + '</select>'; }" +
+
+"async function find(){ var q = el('fq').value.trim(); if(!q) return;" +
+"  el('found').innerHTML = '<div class=\"mut\">Searching…</div>';" +
+"  var r = await api('dash-find', { q:q });" +
+"  if(!r.ok || !r.results.length){ el('found').innerHTML = '<div class=\"mut\">No match.</div>'; return; }" +
+"  window._found = r.results;" +
+"  el('found').innerHTML = r.results.map(function(p, i){" +
+"    return '<div class=\"entry\" style=\"margin-bottom:10px\">' +" +
+"      '<div class=\"hd\"><b>' + esc(p.fname + ' ' + p.lname) + '</b>' +" +
+"      '<span style=\"display:flex;gap:6px;flex-wrap:wrap\">' +" +
+"      '<button class=\"sm\" data-ed=\"' + i + '\" type=\"button\">Edit</button>' +" +
+"      '<button class=\"sm danger\" data-wd=\"' + i + '\" type=\"button\">Withdraw</button></span></div>' +" +
+"      '<div class=\"who\">' + esc(p.raceName) + ' · bib <i>' + esc(p.bib || '—') + '</i> · ' + esc(p.distance) +" +
+"      ' · start ' + esc(p.wave || '—') + '<br>' + esc(p.pass) + ' (' + esc(p.passRaces || '') + ') · order ' + esc(p.order || '—') +" +
+"      (p.status ? ' · <b style=\"color:var(--bad)\">' + esc(p.status) + '</b>' : '') + '<br>' +" +
+"      '<span class=\"mut\">' + esc(p.email || '') + ' · ' + esc(p.phone || '') + '</span></div>' +" +
+"      '<div id=\"ed' + i + '\"></div></div>'; }).join('');" +
+"  var box = el('found'), i;" +
+"  var eds = box.querySelectorAll('[data-ed]'), wds = box.querySelectorAll('[data-wd]');" +
+"  for(i=0;i<eds.length;i++){ (function(b){ b.onclick = function(){ openEdit(Number(b.getAttribute('data-ed'))); }; })(eds[i]); }" +
+"  for(i=0;i<wds.length;i++){ (function(b){ b.onclick = function(){ withdraw(Number(b.getAttribute('data-wd'))); }; })(wds[i]); } }" +
+
+/* The organiser can do anything the entrant can and more — including moving
+   somebody UP a distance, which self-service will not do. Every field here is
+   logged to the CHANGES tab the same as an entrant's change. */
+"function openEdit(i){ var p = window._found[i], box = el('ed' + i);" +
+"  if(box.innerHTML){ box.innerHTML = ''; return; }" +
+"  var fields = ['BIB','RACE_ID','WAVE','FNAME','LNAME','GENDER','AGEGROUP','EMAIL','PHONE','NOTES'];" +
+"  box.innerHTML = '<div class=\"grid\" style=\"margin-top:14px\">' + fields.map(function(k){" +
+"    var id = 'e' + i + '_' + k, field, full = (k === 'NOTES') ? ' full' : '';" +
+"    if(k === 'GENDER') field = selectFor(id, GENDERS, p[VALS[k]]);" +
+"    else if(k === 'AGEGROUP') field = selectFor(id, AGE_GROUPS, p[VALS[k]]);" +
+"    else if(k === 'RACE_ID') field = selectFor(id, DISTANCES.map(function(d){ return d.id; }), p[VALS[k]]);" +
+"    else if(k === 'WAVE') field = selectFor(id, (WAVES[p.raceId] || []).map(function(w){ return w.wave; }), p[VALS[k]]);" +
+"    else field = '<input id=\"' + id + '\" value=\"' + esc(p[VALS[k]] == null ? '' : p[VALS[k]]) + '\">';" +
+"    return '<div class=\"field' + full + '\"><label>' + LABELS[k] + '</label>' + field + '</div>'; }).join('') + '</div>' +" +
+"    '<div class=\"mut small\" style=\"margin-bottom:10px\">Money columns are not editable — a wrong charge is a Shopify refund, not a cell edit. ' +" +
+"    'Change the distance and the wave follows it. Every change here lands in the changes log.</div>' +" +
+"    '<button class=\"sm\" id=\"sv' + i + '\" type=\"button\">Save changes</button>';" +
+"  el('sv' + i).onclick = function(){ saveEdit(i, fields); }; }" +
+
+"async function saveEdit(i, fields){ var p = window._found[i], updates = {};" +
+"  fields.forEach(function(k){ var f = el('e' + i + '_' + k); if(f) updates[k] = f.value; });" +
+"  var r = await api('dash-edit', { sheet:p.race, ref:p.ref, bib:p.bib, updates:updates });" +
+"  if(r.ok){ say('Saved.', true); find(); loadSummary(); loadWaves(); loadChanges(); } else { say(r.error || 'Could not save.'); } }" +
+
+"async function withdraw(i){ var p = window._found[i];" +
+"  if(!confirm('Withdraw ' + p.fname + ' ' + p.lname + ' from ' + p.raceName + '?' + NL + NL + 'The row stays in the sheet with the name on it, marked WITHDRAWN. Their other races are untouched.')) return;" +
+"  var r = await api('dash-withdraw', { sheet:p.race, ref:p.ref, bib:p.bib });" +
+"  if(r.ok){ say(r.message || 'Withdrawn.', true); find(); loadSummary(); loadBibs(); } else { say(r.error || 'Could not withdraw.'); } }" +
+
+/* ---- BIBS ---- */
+"async function loadBibs(){ var r = await api('dash-bib-status');" +
+"  if(!r.ok){ el('bibs').textContent = r.error || 'Could not load the bibs.'; return; }" +
+"  el('bibs').innerHTML = r.sheets.map(function(s){" +
+"    var runTag = s.run === 2 ? ' · <b style=\"color:var(--accent)\">second run</b>' : '';" +
+"    var dupe = (s.dupes && s.dupes.length) ? '<br><b style=\"color:var(--bad)\">Duplicate bibs: ' + s.dupes.join(', ') + '</b>' : '';" +
+"    return '<div class=\"entry\" style=\"margin-bottom:10px\">' +" +
+"      '<div class=\"hd\"><b>' + esc(s.name) + '</b><span class=\"mut small\">' + esc(s.date) + '</span></div>' +" +
+"      '<div class=\"who\">' + s.bibbed + ' of ' + s.active + ' bibbed · from ' + s.base + ' · highest ' + (s.maxBib || '—') + runTag + dupe + '</div>' +" +
+"      '<div style=\"display:flex;gap:6px;flex-wrap:wrap;margin-top:12px\">' +" +
+"      '<button class=\"sm\" data-brn=\"' + s.race + '\" type=\"button\">Renumber</button>' +" +
+"      '<button class=\"sm\" data-brun=\"' + s.race + '\" data-run=\"' + (s.run === 2 ? 1 : 2) + '\" type=\"button\">' + (s.run === 2 ? 'Back to first run' : 'Start second run') + '</button>' +" +
+"      '<button class=\"sm danger\" data-bcl=\"' + s.race + '\" type=\"button\">Clear</button>' +" +
+"      '</div></div>'; }).join('');" +
+"  var box = el('bibs'), i;" +
+"  var a = box.querySelectorAll('[data-brn]'), b = box.querySelectorAll('[data-brun]'), c = box.querySelectorAll('[data-bcl]');" +
+"  for(i=0;i<a.length;i++){ (function(x){ x.onclick = function(){ bibRenumber(x.getAttribute('data-brn')); }; })(a[i]); }" +
+"  for(i=0;i<b.length;i++){ (function(x){ x.onclick = function(){ bibRun(x.getAttribute('data-brun'), Number(x.getAttribute('data-run'))); }; })(b[i]); }" +
+"  for(i=0;i<c.length;i++){ (function(x){ x.onclick = function(){ bibClear(x.getAttribute('data-bcl')); }; })(c[i]); } }" +
+"async function bibRenumber(code){ if(!confirm('Renumber every bib in that race from the base, in entry order? Existing numbers will change.')) return;" +
+"  var r = await api('dash-bib-renumber', { sheet:code }); if(r.ok){ say(r.message, true); loadBibs(); } else { say(r.error); } }" +
+"async function bibRun(code, run){ if(run === 2 && !confirm('Start the second run for that race? New entries jump to the offset. Existing bibs stay put.')) return;" +
+"  var r = await api('dash-bib-run', { sheet:code, run:run }); if(r.ok){ say(r.message, true); loadBibs(); } else { say(r.error); } }" +
+"async function bibClear(code){ if(!confirm('Clear every bib in that race?')) return;" +
+"  var r = await api('dash-bib-clear', { sheet:code }); if(r.ok){ say(r.message, true); loadBibs(); } else { say(r.error); } }" +
+
+/* ---- PROMO CODES ---- */
+"async function loadCodes(){ var r = await api('dash-codes-get');" +
+"  if(!r.ok){ el('codes').textContent = r.error || 'Could not load the codes.'; return; }" +
+"  codes = r.codes; drawCodes(); }" +
+"function drawCodes(){ if(!codes.length){ el('codes').innerHTML = '<span class=\"mut\">No codes.</span>'; return; }" +
+"  el('codes').innerHTML = '<div style=\"overflow-x:auto\"><table><thead><tr><th>Code</th><th>Type</th><th>Value</th><th>Max</th><th>Used</th><th>On</th><th></th></tr></thead><tbody>' +" +
+"    codes.map(function(c, i){ return '<tr>' +" +
+"      '<td><input value=\"' + esc(c.code) + '\" data-cf=\"code\" data-ci=\"' + i + '\" style=\"padding:6px 8px;font-size:13px;min-width:110px\"></td>' +" +
+"      '<td><select data-cf=\"type\" data-ci=\"' + i + '\" style=\"padding:6px 8px;font-size:13px\"><option value=\"percentage\"' + (c.type === 'fixed' ? '' : ' selected') + '>%</option><option value=\"fixed\"' + (c.type === 'fixed' ? ' selected' : '') + '>$</option></select></td>' +" +
+"      '<td><input value=\"' + esc(c.value) + '\" data-cf=\"value\" data-ci=\"' + i + '\" style=\"width:64px;padding:6px 8px;font-size:13px\"></td>' +" +
+"      '<td><input value=\"' + esc(c.maxUses) + '\" data-cf=\"maxUses\" data-ci=\"' + i + '\" style=\"width:56px;padding:6px 8px;font-size:13px\"></td>' +" +
+"      '<td class=\"mut\">' + c.used + '</td>' +" +
+"      '<td><input type=\"checkbox\"' + (c.active ? ' checked' : '') + ' data-cf=\"active\" data-ci=\"' + i + '\" style=\"width:auto\"></td>' +" +
+"      '<td><button class=\"sm danger\" data-cx=\"' + i + '\" type=\"button\">×</button></td></tr>'; }).join('') + '</tbody></table></div>';" +
+"  var box = el('codes'), fs = box.querySelectorAll('[data-cf]'), xs = box.querySelectorAll('[data-cx]'), i;" +
+"  for(i=0;i<fs.length;i++){ (function(f){ var k = f.getAttribute('data-cf'), ix = Number(f.getAttribute('data-ci'));" +
+"    var ev = (f.type === 'checkbox' || f.tagName === 'SELECT') ? 'change' : 'input';" +
+"    f.addEventListener(ev, function(){ codes[ix][k] = (f.type === 'checkbox') ? f.checked : f.value; }); })(fs[i]); }" +
+"  for(i=0;i<xs.length;i++){ (function(b){ b.onclick = function(){ codes.splice(Number(b.getAttribute('data-cx')), 1); drawCodes(); }; })(xs[i]); } }" +
+"async function saveCodes(){ var r = await api('dash-codes-set', { codes:codes });" +
+"  if(r.ok){ say('Codes saved.', true); loadCodes(); } else { say(r.error || 'Could not save the codes.'); } }" +
+
+/* ---- PRICING ----
+   Lives in KV, not the Sheet, and it is live on the entry form the moment it
+   saves. Two prices per line: early bird and standard, with the switch date
+   deciding which one the form shows. */
+"async function loadPricing(){ var r = await api('pricing-get'); if(!r.ok){ el('pricing').textContent = r.error; return; }" +
+"  pricing = r.pricing;" +
+"  var h = '<div class=\"mut small\" style=\"margin-bottom:10px\">Early bird runs until and including the date below. ' +" +
+"    'Right now the form is showing <b>' + (r.band === 'early' ? 'early bird' : 'standard') + '</b> prices.</div>';" +
+"  h += '<div style=\"overflow-x:auto\"><table><thead><tr><th>Entry</th><th>Early</th><th>Standard</th></tr></thead><tbody>';" +
+"  DISTANCES.forEach(function(d){ PASSES.forEach(function(p){ var cell = pricing.entries[d.id][p.code];" +
+"    h += '<tr><td><b>' + esc(d.label) + '</b> <span class=\"mut small\">' + esc(p.label) + '</span></td>' +" +
+"      '<td><input id=\"pe_' + d.id + '_' + p.code + '\" value=\"' + cell.early + '\" style=\"width:80px;padding:6px 8px;font-size:13px\"></td>' +" +
+"      '<td><input id=\"ps_' + d.id + '_' + p.code + '\" value=\"' + cell.std + '\" style=\"width:80px;padding:6px 8px;font-size:13px\"></td></tr>'; }); });" +
+"  h += '</tbody></table></div>';" +
+"  h += '<h3 style=\"margin-top:16px\">Entry protection</h3><table><tbody>';" +
+"  Object.keys(pricing.protection).forEach(function(k){ var p = pricing.protection[k];" +
+"    h += '<tr><td><b>' + esc(p.label) + '</b><br><span class=\"mut small\">' + esc(p.sku || 'no SKU') + '</span></td>' +" +
+"      '<td><input id=\"pr_' + k + '\" value=\"' + p.price + '\" style=\"width:90px;padding:7px 10px;font-size:14px\"></td></tr>'; });" +
+"  h += '</tbody></table>';" +
+"  h += '<div class=\"grid\" style=\"margin-top:14px\">' +" +
+"    '<div class=\"field\"><label>Early bird until (yyyy-mm-dd)</label><input id=\"p_eb\" value=\"' + esc(pricing.earlyBirdUntil) + '\"></div></div>';" +
+"  h += '<div class=\"mut small\" style=\"margin-bottom:12px\">Saving puts these live on the entry form immediately. ' +" +
+"    'The early bird date is read in Sydney time, so a 30 September entry gets the early price wherever the customer is.</div>' +" +
+"    '<button class=\"sm\" id=\"savePricing\" type=\"button\">Save pricing</button>';" +
+"  el('pricing').innerHTML = h;" +
+"  el('savePricing').onclick = savePricing; }" +
+
+"async function savePricing(){ var p = { entries:{}, protection:{}," +
+"    earlyBirdUntil: el('p_eb').value.trim()," +
+"    surchargePct: 0 };" +
+"  DISTANCES.forEach(function(d){ p.entries[d.id] = {};" +
+"    PASSES.forEach(function(x){ p.entries[d.id][x.code] = {" +
+"      early: Number(el('pe_' + d.id + '_' + x.code).value) || 0," +
+"      std: Number(el('ps_' + d.id + '_' + x.code).value) || 0 }; }); });" +
+"  Object.keys(pricing.protection).forEach(function(k){ p.protection[k] = { price: Number(el('pr_' + k).value) || 0 }; });" +
+"  var r = await api('pricing-set', { pricing:p });" +
+"  if(r.ok){ say('Pricing saved. It is live on the entry form right now.', true); loadPricing(); } else { say(r.error || 'Could not save the pricing.'); } }" +
+
+/* ---- wiring ---- */
+"var dls = document.querySelectorAll('[data-dl]');" +
+"for(var i=0;i<dls.length;i++){ (function(b){ b.onclick = function(){ doDownload(b.getAttribute('data-dl')); }; })(dls[i]); }" +
+"el('rawFile').onclick = function(){ if(sheetUrl) window.open(sheetUrl, '_blank'); else say('Still loading — give it a second.'); };" +
+"el('dlCopy').onclick = copyDl; el('dlSave').onclick = saveDl; el('dlClose').onclick = closeDl;" +
+"el('dlgate').onclick = function(e){ if(e.target === el('dlgate')) closeDl(); };" +
+"document.addEventListener('keydown', function(e){ if(e.key === 'Escape') closeDl(); });" +
+"el('fgo').onclick = find;" +
+"el('fq').addEventListener('keydown', function(e){ if(e.key === 'Enter') find(); });" +
+"el('cgo').onclick = loadChanges;" +
+"el('cq').addEventListener('keydown', function(e){ if(e.key === 'Enter') loadChanges(); });" +
+"el('addCode').onclick = function(){ codes.push({ code:'', type:'percentage', value:10, maxUses:'', used:0, active:true, note:'' }); drawCodes(); };" +
+"el('saveCodes').onclick = saveCodes;" +
+"el('gGo').onclick = signIn;" +
+"el('gPw').addEventListener('keydown', function(e){ if(e.key === 'Enter') signIn(); });" +
+"el('signOut').onclick = signOut;" +
+"(function(){ try { var s = localStorage.getItem(SESS_KEY); if(!s) return; session = s; openDash(); } catch(_){} })();" +
+'</script>';
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ROUTER
+// ═══════════════════════════════════════════════════════════════════════════
+// Only these actions get forwarded to the receiver. An allow-list, not a
+// block-list — a signed-in operator should not be able to name an arbitrary
+// action and have the Worker pass it straight through.
+const DASH_ACTIONS = [
+  'dash-summary', 'dash-startlist', 'dash-waves', 'dash-export', 'dash-mailchimp',
+  'dash-codes-get', 'dash-codes-set',
+  'dash-find', 'dash-edit', 'dash-withdraw', 'dash-changes',
+  'dash-bib-status', 'dash-bib-renumber', 'dash-bib-run', 'dash-bib-clear',
+];
+
+// Which sites may put /embed/lookup and /embed/manage in an iframe. LEAVING IT EMPTY LETS ANY SITE
+// EMBED IT, which is the shipping default so it works first paste rather than
+// showing a blank box while you guess at domain spellings. The data behind it is
+// already public, so this is tidiness rather than security.
+//
+// To lock it down, list the live storefront AND the myshopify address, because
+// Shopify serves both:
+//   const EMBED_ALLOW = ['https://run21.com.au', 'https://run21-australia.myshopify.com'];
+const EMBED_ALLOW = [];
+
+
+/* ===========================================================================
+ * 009 · THE DASHBOARD — Blue Lake 007's dashboard, on Run 21 Sydney's tables
+ * ===========================================================================
+ * Lifted from the Blue Lake worker of 28 September 2026 (blue lake 007 · 2.6,
+ * from series master 5.37): the grouped side menu, the look, the Season,
+ * Entries, Numbers, Pricing, Discounts, Campaigns and Settings screens.
+ *
+ * Rebuilt underneath on THIS build's own tables — orders, entries, starts,
+ * race_config, promo_codes, changelog — and on pricing in KV. Nothing in the
+ * registration side changes, apart from three quiet additions for Campaigns:
+ *   · the entry page notes a visit that arrives on a campaign link (?door=)
+ *   · checkout notes each cart started, and which campaign it came from
+ *   · a paid order records its campaign on the order row
+ * None of the three can stop a page or an order: every one is wrapped so a
+ * failure is ignored.
+ *
+ * LEFT OUT ON PURPOSE (Freddo, 1 October 2026): People, Upgrades, days to the
+ * next race, Changes (moving an entry to another event), Emails, FAQ, and the
+ * website screens. Blue Lake's Teams, Draw, Merchandise, Photos, Sponsors and
+ * Look have nothing to work on here.
+ *
+ * Sign-in: the same password as before — the DASH_PASSWORD Worker variable,
+ * or CZ26 without it. It sets a signed cookie for 14 days.
+ *
+ * The old dashboard stays at /dashboard/classic for the rest of the season.
+ *
+ * New tables, made by the Worker itself the first time they are needed:
+ *   camp_links   one row per campaign link (door, name, budget)
+ *   camp_visits  one row per visitor per day that arrived on a campaign link
+ *   camp_carts   one row per cart that reached Pay, and whether it was paid
+ * And one new column: orders.door.
+ * ======================================================================== */
+
+const ND = { cookie: 'r21_dash', days: 14, visit: 'r21sid', door: 'r21door' };
+
+const ND_GROUPS = [
+  ['Entries', [['season', 'Season'], ['entries', 'Entries'], ['numbers', 'Numbers']]],
+  ['Events', [['pricing', 'Pricing'], ['discounts', 'Discounts']]],
+  ['Money', [['bank', 'Bank account']]],
+  ['Talking to people', [['campaigns', 'Campaigns']]],
+  ['Settings', [['settings', 'Settings']]],
+];
+const ndHref = (id) => (id === 'season' ? '/dashboard' : '/dashboard/' + id);
+
+// ── sign-in ────────────────────────────────────────────────────────────────
+function ndPassword(env) { return String(env.DASH_PASSWORD || 'CZ26'); }
+async function ndHmac(secret, value) {
+  const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', k, new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(sig)).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+function ndCookie(request, name) {
+  const all = String(request.headers.get('cookie') || '').split(';');
+  for (const c of all) {
+    const i = c.indexOf('=');
+    if (i > 0 && c.slice(0, i).trim() === name) {
+      try { return decodeURIComponent(c.slice(i + 1).trim()); } catch (_) { return ''; }
+    }
+  }
+  return '';
+}
+async function ndCookieValue(env) {
+  const exp = String(Date.now() + ND.days * 86400000);
+  return exp + '.' + await ndHmac(ndPassword(env), exp);
+}
+// Changing the password signs everybody out, because the cookie is signed with it.
+async function ndAuthed(request, env) {
+  const bits = ndCookie(request, ND.cookie).split('.');
+  if (bits.length !== 2) return false;
+  const exp = Number(bits[0]);
+  if (!isFinite(exp) || Date.now() > exp) return false;
+  return sameSecret(await ndHmac(ndPassword(env), bits[0]), bits[1]);
+}
+
+// ── the campaign tables ────────────────────────────────────────────────────
+let ND_SCHEMA = false;
+async function ndSchema(env) {
+  if (ND_SCHEMA || !env.DB) return;
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS camp_links (door TEXT PRIMARY KEY, name TEXT,
+    budget_cents INTEGER DEFAULT 0, budget_kind TEXT DEFAULT 'oneoff', created_at INTEGER)`).run();
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS camp_visits (session TEXT NOT NULL, day TEXT NOT NULL,
+    door TEXT, at INTEGER, PRIMARY KEY (session, day))`).run();
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS camp_carts (token TEXT PRIMARY KEY, door TEXT,
+    people INTEGER, amount_cents INTEGER, fname TEXT, lname TEXT, created_at INTEGER, paid_ref TEXT)`).run();
+  // Already there after the first run, so the error is the expected answer.
+  try { await env.DB.prepare('ALTER TABLE orders ADD COLUMN door TEXT').run(); } catch (_) { /* fine */ }
+  try { await env.DB.prepare('ALTER TABLE race_config ADD COLUMN bib_high INTEGER').run(); } catch (_) { /* fine */ }
+  await bibCodesSafe(env);
+  ND_SCHEMA = true;
+}
+
+// A campaign code: lower case letters, numbers and hyphens.
+function ndDoorCode(v) { return String(v == null ? '' : v).toLowerCase().replace(/[^a-z0-9-]+/g, '').slice(0, 40); }
+function ndDoorFrom(url) { return ndDoorCode(url.searchParams.get('door') || url.searchParams.get('utm_content')); }
+
+// One row per visitor per Sydney day, only when they arrived on a campaign link.
+async function ndLogVisit(env, session, door) {
+  if (!door || !env.DB) return;
+  try {
+    await ndSchema(env);
+    const day = sydneyToday();
+    await runSql(env, `INSERT OR IGNORE INTO camp_visits (session, day, door, at) VALUES (?,?,?,?)`,
+      [session, day, door, nowTs()]);
+  } catch (_) { /* a visit that cannot be noted never breaks the page */ }
+}
+
+// The entry page, with the visit noted and the two cookies set. The campaign
+// cookie lasts 30 days, so someone who arrives on a link, looks around and pays
+// later is still credited to it.
+async function ndEnterPage(request, env, url, ctx) {
+  const res = html(pageEnter());
+  let sid = ndCookie(request, ND.visit);
+  if (!/^[a-f0-9]{32}$/.test(sid)) {
+    sid = crypto.randomUUID().replace(/-/g, '');
+    res.headers.append('set-cookie', ND.visit + '=' + sid + '; Path=/; Max-Age=31536000; SameSite=Lax; Secure');
+  }
+  const door = ndDoorFrom(url);
+  if (door) {
+    res.headers.append('set-cookie', ND.door + '=' + door + '; Path=/; Max-Age=2592000; SameSite=Lax; Secure');
+    const job = ndLogVisit(env, sid, door);
+    if (ctx && ctx.waitUntil) ctx.waitUntil(job); else await job;
+  }
+  return res;
+}
+
+// A cart that reached Pay. paidRef is set straight away for comp and test
+// orders, which never leave the Worker.
+async function ndCartStart(env, token, door, o, m, paidRef) {
+  try {
+    await ndSchema(env);
+    const first = ((o.entries || [])[0] || {}).participant || {};
+    await runSql(env,
+      `INSERT OR IGNORE INTO camp_carts (token, door, people, amount_cents, fname, lname, created_at, paid_ref)
+       VALUES (?,?,?,?,?,?,?,?)`,
+      [token, door || null, (o.entries || []).length, cents(m.total), clean(first.firstName, 60),
+       clean(first.lastName, 60), nowTs(), paidRef || null]);
+  } catch (_) { /* never stops a checkout */ }
+}
+
+// A paid order landed: put its campaign on the order and close its cart.
+async function ndOrderLanded(env, ref, p) {
+  try {
+    await ndSchema(env);
+    const door = ndDoorCode(p && p.door);
+    if (door) await runSql(env, `UPDATE orders SET door = ? WHERE payment_ref = ?`, [door, ref]);
+    const t = clean(p && p.cartToken, 80);
+    if (t) await runSql(env, `UPDATE camp_carts SET paid_ref = ? WHERE token = ?`, [ref, t]);
+  } catch (_) { /* the order is already written; this is only the label */ }
+}
+
+// ── Sydney days ────────────────────────────────────────────────────────────
+// Sydney's offset from UTC in minutes on a given instant: 600 or 660.
+function ndOffsetMin(d) {
+  try {
+    const part = new Intl.DateTimeFormat('en-US', { timeZone: TZ, timeZoneName: 'shortOffset' })
+      .formatToParts(d).filter((x) => x.type === 'timeZoneName')[0].value;
+    const m = part.match(/GMT([+-])(\d{1,2})(?::(\d{2}))?/);
+    return m ? (m[1] === '-' ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3] || 0)) : 600;
+  } catch (_) { return 600; }
+}
+// Midnight in Sydney at the start of a yyyy-mm-dd date, as unix seconds.
+function ndMidnight(iso) {
+  const t = String(iso).split('-').map(Number);
+  const noon = Date.UTC(t[0], t[1] - 1, t[2], 2);   // 12 or 1pm in Sydney, safely the same day
+  const utcMid = Date.UTC(t[0], t[1] - 1, t[2]);
+  return Math.floor((utcMid - ndOffsetMin(new Date(noon)) * 60000) / 1000);
+}
+function ndDayStart(daysAgo) {
+  const t = sydneyToday().split('-').map(Number);
+  const d = new Date(Date.UTC(t[0], t[1] - 1, t[2] - daysAgo));
+  return ndMidnight(d.toISOString().slice(0, 10));
+}
+function ndIsoOf(ts) {
+  if (!ts) return '';
+  return new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' })
+    .format(new Date(ts * 1000));
+}
+
+// ── money on screen ────────────────────────────────────────────────────────
+const ndWhole = (c) => '$' + Math.round((Number(c) || 0) / 100).toLocaleString('en-AU');
+const ndCents = (c) => '$' + ((Number(c) || 0) / 100).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+// ── the look (fixed at Red, as the 364 admin standard) ─────────────────────
+function ndThemeVars() {
+  const h = { menu: '#7a1712', accent: '#dc291e', inside: '#fbf2f1', line: '#f0cdca', shadow: 'rgba(220,41,30,.28)' };
+  return ':root{--page:' + h.inside + ';--card:#ffffff;--raised:#ffffff;--line:' + h.line + ';--ink:#000000;--dim:#6b6b6b' +
+    ';--menu:' + h.menu + ';--accent:' + h.accent + ';--accent-dk:' + h.menu + ';--accent-tn:' + h.inside +
+    ';--focus:#12915a;--focus-dk:#0b6b41;--focus-tn:#e6f5ec' +
+    ';--shadow:2px 2px 2px ' + h.shadow + ';--shadow-sm:1px 1px 1px ' + h.shadow +
+    ';--warn:#8a5a00;--warn-bg:#fff6e0;--warn-line:#e8c877;--bad:#b81f16;--good:#0d7a4f}';
+}
+
+const ND_CSS = [
+  '*{box-sizing:border-box}',
+  '[hidden]{display:none !important}',
+  "body{margin:0;background:var(--page);color:var(--ink);font:400 14px/1.5 'Poppins',Helvetica,Arial,sans-serif}",
+  'a{color:var(--ink)}',
+  /* the grouped side menu: 250px on a laptop, a Menu pill and slide-in on a phone */
+  '.dm{position:fixed;top:0;left:0;bottom:0;width:250px;z-index:30;display:flex;flex-direction:column;background:var(--menu);color:#fff;box-shadow:2px 0 5px rgba(0,0,0,.2)}',
+  '.dm a{color:#fff;text-decoration:none}',
+  '.dm-head{padding:20px 18px 12px;display:flex;justify-content:space-between;align-items:flex-start;gap:10px}',
+  ".dm-word{font-family:'Bebas Neue',Impact,sans-serif;font-weight:400;font-size:28px;line-height:.9;letter-spacing:.03em}",
+  '.dm-sub{display:block;margin-top:4px;font:700 10px Poppins,sans-serif;letter-spacing:.18em;text-transform:uppercase;color:rgba(255,255,255,.7)}',
+  '.dm-x{display:none;width:40px;height:40px;border-radius:50%;border:1.5px solid rgba(255,255,255,.35);background:none;color:#fff;font-size:20px;cursor:pointer;align-items:center;justify-content:center;padding:0}',
+  '.dm-nav{flex:1;min-height:0;overflow-y:auto;scrollbar-width:thin;padding:2px 10px;display:flex;flex-direction:column}',
+  '.dm-group{display:flex;flex-direction:column;gap:0;margin-bottom:3px}',
+  '.dm-label{font-size:9.5px;font-weight:700;letter-spacing:.2em;text-transform:uppercase;color:rgba(255,255,255,.55);padding:6px 12px 2px}',
+  '.dm-item{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:28px;padding:4px 12px;border-radius:8px;color:rgba(255,255,255,.88) !important;font:500 13px Poppins,sans-serif}',
+  '.dm-item:hover{background:rgba(255,255,255,.08)}',
+  '.dm-item.on{background:rgba(255,255,255,.16);color:#fff !important;font-weight:700;box-shadow:inset 3px 0 0 #fff}',
+  '.dm-item span{opacity:.5}',
+  '.dm-foot{padding:10px 14px 16px;border-top:1px solid rgba(255,255,255,.14);display:flex;justify-content:space-between;gap:8px;font:600 11.5px Poppins,sans-serif}',
+  '.dm-foot a{color:rgba(255,255,255,.85)}',
+  '.dm a:focus-visible,.dm button:focus-visible,.dm-open:focus-visible{outline:3px solid #fff;outline-offset:2px}',
+  '.dm-scrim{display:none;position:fixed;inset:0;z-index:59;background:rgba(0,0,0,.5);border:0;padding:0;cursor:pointer}',
+  '.dm-open{display:none;position:fixed;top:12px;left:12px;z-index:45;align-items:center;gap:8px;min-height:44px;padding:0 16px;border-radius:999px;border:0;background:var(--menu);color:#fff;font:700 13px Poppins,sans-serif;letter-spacing:.1em;text-transform:uppercase;cursor:pointer;box-shadow:0 6px 18px rgba(0,0,0,.3)}',
+  '.dm-lines{display:flex;flex-direction:column;gap:3px}.dm-lines i{display:block;width:16px;height:2px;background:#fff}',
+  '.dmain{margin-left:250px}',
+  '@media (max-width:639.98px){',
+  '.dm{width:min(280px,86vw);z-index:60;transform:translateX(-105%);visibility:hidden;transition:transform .2s ease,visibility 0s linear .2s;box-shadow:12px 0 40px rgba(0,0,0,.4)}',
+  'html.dmo .dm{transform:none;visibility:visible;transition:transform .2s ease}',
+  'html.dmo .dm-scrim{display:block}',
+  '.dm-x,.dm-open{display:flex}',
+  '.dmain{margin-left:0;padding-top:64px}',
+  '}',
+  '.main{max-width:1100px;margin:0 auto;padding:28px 24px 80px;display:flex;flex-direction:column;gap:18px}',
+  '.dhead2{display:flex;flex-direction:column;gap:2px}',
+  '.dgroup{font-size:11px;font-weight:700;letter-spacing:.18em;text-transform:uppercase}',
+  ".dtitle{margin:0;font-family:'Bebas Neue',Impact,sans-serif;font-weight:400;font-size:46px;line-height:1;color:var(--accent)}",
+  '.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 20px;box-shadow:var(--shadow)}',
+  "h1{margin:0;font-family:'Bebas Neue',Impact,sans-serif;font-weight:400;font-size:40px;line-height:1;color:var(--accent)}",
+  "h2{margin:0 0 10px;font-family:'Bebas Neue',Impact,sans-serif;font-weight:400;font-size:28px;line-height:1;color:var(--accent)}",
+  /* Season */
+  '.skpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px}',
+  '.skpi{background:#fff;border-radius:14px;border:1px solid var(--line);box-shadow:var(--shadow);padding:16px 18px;display:flex;flex-direction:column;gap:4px}',
+  '.skpi small{font-size:11px;font-weight:700;letter-spacing:.14em;text-transform:uppercase}',
+  ".skpi b{font-family:'Bebas Neue',Impact,sans-serif;font-weight:400;font-size:44px;line-height:1;color:var(--accent)}",
+  '.skpi span{font-size:12.5px;font-weight:500}',
+  '.srow{display:grid;grid-template-columns:minmax(180px,2fr) minmax(70px,1fr) minmax(160px,2fr) minmax(90px,1fr);gap:12px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line)}',
+  '.srow.h{padding:10px 0;font-size:10.5px;font-weight:700;letter-spacing:.14em;text-transform:uppercase}',
+  '.srow:last-child{border-bottom:0}',
+  ".srow .n{font-family:'Bebas Neue',Impact,sans-serif;font-size:26px;color:var(--accent)}",
+  '.sbar{height:8px;border-radius:999px;background:var(--page);border:1px solid var(--line);overflow:hidden}',
+  '.sbar i{display:block;height:100%;background:var(--accent)}',
+  '.stbl{overflow-x:auto}.stbl .in{min-width:560px}',
+  /* Entries */
+  ".skpi.sm b{font-size:38px}",
+  '.esearch{display:flex;gap:10px;flex-wrap:wrap;align-items:center}',
+  '.esearch input{flex:1;min-width:220px;padding:11px 16px;border:1.5px solid #ddd4cf;border-radius:999px;font:500 14.5px Poppins,sans-serif;background:#fff}',
+  '.b.line{background:#fff;border:1.5px solid var(--accent);color:var(--accent);font-weight:700;letter-spacing:.06em;text-transform:uppercase;font-size:12.5px;min-height:40px}',
+  '.pills{display:flex;flex-wrap:wrap;gap:6px}',
+  '.pill{min-height:36px;padding:6px 12px;border-radius:999px;font:600 12.5px Poppins,sans-serif;cursor:pointer;background:#fff;color:#000;border:1.5px solid #ddd4cf;text-decoration:none;display:inline-flex;align-items:center}',
+  '.pill.on{background:var(--focus);color:#fff;border-color:var(--focus)}',
+  '.pgrid{display:grid;grid-template-columns:minmax(170px,1.3fr) minmax(190px,1.4fr) minmax(240px,2.4fr);gap:12px;padding:12px 18px;align-items:center}',
+  '.pgrid.h{font-size:10.5px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;border-bottom:1px solid var(--line)}',
+  '.person{border-bottom:1px solid var(--line)}.person:last-child{border-bottom:0}',
+  '.chip{min-height:36px;padding:6px 12px;border-radius:8px;font:600 12.5px Poppins,sans-serif;cursor:pointer;text-align:left;background:#fff;border:1.5px solid var(--line);color:#000}',
+  '.chip.on{background:var(--focus-tn);border:2px solid var(--focus)}',
+  '.chip.moved{background:#f4f1ef;border:1.5px dashed #b9aea8;color:#6b625d;text-decoration:line-through}',
+  '.epanel{margin:0 18px 16px;padding:18px;border-radius:12px;background:var(--page);border:1px solid var(--line);display:flex;flex-direction:column;gap:16px}',
+  '.fgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}',
+  '.fgrid label{display:flex;flex-direction:column;gap:5px}',
+  '.fgrid label span{font-size:10.5px;font-weight:700;letter-spacing:.12em;text-transform:uppercase}',
+  '.fgrid input{padding:9px 11px;border:1.5px solid #ddd4cf;border-radius:10px;font:500 14px Poppins,sans-serif;background:#fff}',
+  '.fgrid .ro{padding:9px 11px;border:1.5px solid transparent;font:500 14px Poppins,sans-serif}',
+  '.stat{padding:5px 12px;border-radius:999px;font:700 12px Poppins,sans-serif;background:var(--focus);color:#fff}',
+  '.stat.grey{background:#f4f1ef;color:#6b625d}',
+  '.b.save{background:var(--focus);border:0;color:#fff;font-weight:700;box-shadow:0 2px 0 var(--focus-dk);min-height:42px;padding:0 18px}',
+  '.b.acc{background:#fff;border:1.5px solid var(--accent);color:var(--accent);font-weight:700;min-height:42px}',
+  '.b.plain{background:none;border:0;min-height:42px}',
+  '.etbl{overflow-x:auto}.etbl .in{min-width:640px}',
+  /* FAQ: answers and unanswered questions folded by event */
+  '.grp{border:1px solid var(--line);border-radius:12px;background:#fff;margin-top:10px}',
+  '.grp>summary{list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;min-height:48px;font-weight:700}',
+  '.grp>summary::-webkit-details-marker{display:none}',
+  ".grp>summary::after{content:'›';font-size:20px;line-height:1;transform:rotate(90deg);transition:transform .15s}",
+  '.grp[open]>summary::after{transform:rotate(-90deg)}',
+  '.grp>summary:hover{background:var(--page);border-radius:12px}',
+  '.grp .cnt{margin-left:auto;font-size:12.5px;font-weight:600}',
+  '.grp .gbody{padding:0 16px 12px;overflow-x:auto}',
+  /* Numbers */
+  '.nrow{display:grid;grid-template-columns:minmax(220px,2fr) repeat(3,minmax(90px,1fr)) minmax(110px,1fr);gap:10px;align-items:center;padding:6px 0;border-top:1px solid var(--line)}',
+  '.nrow.h{border-top:0;font-size:10.5px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;padding-bottom:4px}',
+  '.nrow input{padding:8px 10px;border:1.5px solid #ddd4cf;border-radius:8px;font:700 14px Poppins,sans-serif;background:#fff;width:96px}',
+  ".nnext{font-family:'Bebas Neue',Impact,sans-serif;font-size:22px;color:var(--accent)}",
+  '.nnext.full{color:var(--bad)}',
+  '.ntbl{overflow-x:auto}.ntbl .in{min-width:600px}',
+  /* Campaigns */
+  '.crow{display:grid;grid-template-columns:minmax(220px,2.4fr) repeat(3,minmax(60px,.7fr)) minmax(80px,1fr) auto;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}',
+  '.crow.bud{grid-template-columns:minmax(220px,2.4fr) repeat(3,minmax(60px,.7fr)) minmax(80px,1fr) minmax(90px,1fr) auto}',
+  '.crow.h{border-top:0;font-size:10.5px;font-weight:700;letter-spacing:.12em;text-transform:uppercase}',
+  /* Changes and Upgrades */
+  '.cstep{display:flex;flex-direction:column;gap:8px}',
+  '.csearch{padding:11px 16px;border:1.5px solid #ddd4cf;border-radius:999px;font:500 14.5px Poppins,sans-serif;background:#fff}',
+  '.kinds{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px}',
+  '.kind{display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-height:60px;padding:10px 12px;border-radius:12px;cursor:pointer;text-align:left;color:#000;background:#fff;border:1.5px solid #ddd4cf}',
+  ".kind b{font-family:'Bebas Neue',Impact,sans-serif;font-weight:400;font-size:21px;line-height:1}",
+  '.kind span{font:500 12px Poppins,sans-serif}',
+  '.kind.on{background:var(--focus-tn);border:2px solid var(--focus)}',
+  '.csum{display:flex;flex-direction:column;gap:10px;padding:16px;border-radius:12px;background:var(--page);border:1px solid var(--line)}',
+  '.lrow{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line)}',
+  /* Homepage */
+  '.hcard{display:flex;flex-direction:column;gap:12px}',
+  '.hthumb{width:64px;height:64px;border-radius:10px;border:1.5px dashed var(--line);background:var(--page);object-fit:cover}',
+  '.hl{display:flex;flex-direction:column;gap:5px}.hl span{font-size:10.5px;font-weight:700;letter-spacing:.12em;text-transform:uppercase}',
+  '.hl input,.word input,.word textarea,.sprow input{padding:9px 11px;border:1.5px solid #ddd4cf;border-radius:10px;font:500 14px Poppins,sans-serif;background:#fff}',
+  '.sgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}',
+  '.slide{display:flex;flex-direction:column;gap:6px}',
+  '.slide img{width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:10px;border:1px solid var(--line)}',
+  '.b.sm{min-height:36px;padding:0 12px;font-size:12.5px}',
+  '.cropbox{display:flex;flex-direction:column;gap:8px;padding:14px;border-radius:12px;background:var(--page);border:1px solid var(--line)}',
+  '.cropbox img{width:100%;max-width:520px;aspect-ratio:4/3;object-fit:cover;border-radius:10px}',
+  '.word{display:flex;flex-direction:column;gap:6px;padding-top:8px;border-top:1px solid var(--line)}',
+  '.word .wh{font-weight:700}.word textarea{line-height:1.6;resize:vertical;min-height:90px}',
+  '.sprow{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding-top:8px;border-top:1px solid var(--line)}',
+  '.sprow .imgf{gap:6px}',
+  /* Merchandise */
+  '.mcard{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}',
+  '.mcard .imgf img{border-radius:10px;border:1.5px dashed var(--line);background:var(--page);object-fit:cover}',
+  '.mprice{padding:8px 10px;border:1.5px solid #ddd4cf;border-radius:8px;font:700 14px Poppins,sans-serif;background:#fff;width:84px}',
+  '.msizes{display:flex;flex-direction:column;gap:6px}',
+  '.msize{display:flex;align-items:center;gap:10px;font-size:13px;font-weight:600}',
+  '.msize b{min-width:34px;padding:5px 8px;border-radius:8px;border:1px solid var(--line);text-align:center;font-size:12.5px}',
+  '.msize input{padding:7px 10px;border:1.5px solid #ddd4cf;border-radius:8px;font:700 14px Poppins,sans-serif;background:#fff;width:84px}',
+  /* Promo codes */
+  '.pcrow{display:grid;grid-template-columns:minmax(200px,2fr) minmax(120px,1fr) minmax(110px,1fr) auto auto;gap:12px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}',
+  ".pccode{font-family:'Bebas Neue',Impact,sans-serif;font-weight:400;font-size:22px;letter-spacing:.04em;color:var(--accent)}",
+  '.pcform{display:flex;flex-direction:column;gap:8px;padding:14px;border-radius:12px;background:var(--page);border:1px solid var(--line)}',
+  '@media (max-width:760px){.pcrow{grid-template-columns:1fr 1fr}}',
+  /* Discounts */
+  '.rrow{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--line);font-size:14px;font-weight:600}',
+  '.rrow input{padding:8px 10px;border:1.5px solid #ddd4cf;border-radius:8px;font:700 14px Poppins,sans-serif;background:#fff;width:64px;text-align:center}',
+  /* Pricing */
+  '.ptype{display:flex;flex-direction:column;gap:6px;padding-top:8px;border-top:1px solid var(--line)}',
+  '.plabel{font-size:10.5px;font-weight:700;letter-spacing:.12em;text-transform:uppercase}',
+  '.prow{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:6px 10px;border-radius:10px}',
+  '.prow.now{background:var(--focus-tn)}',
+  '.pname{display:flex;align-items:center;gap:8px;min-width:190px}',
+  '.pname i{display:block;width:10px;height:10px;border-radius:50%;background:#ddd4cf;flex:0 0 auto}',
+  '.prow.now .pname i{background:var(--focus)}',
+  '.pname input{border:1.5px solid transparent;background:transparent;font:700 14px Poppins,sans-serif;padding:6px 8px;border-radius:8px;width:170px}',
+  '.pname input:hover,.pname input:focus{border-color:#ddd4cf;background:#fff}',
+  '.pl{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600}',
+  '.pl input{padding:8px 10px;border:1.5px solid #ddd4cf;border-radius:8px;font:700 14px Poppins,sans-serif;background:#fff}',
+  '.ptoday{font-size:12px;font-weight:700;color:var(--focus)}',
+  /* Events */
+  '.evhead{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;padding:14px 18px}',
+  '.evtog{display:flex;align-items:center;gap:12px;background:none;border:0;padding:0;cursor:pointer;text-align:left;font-family:Poppins,sans-serif;color:#000;min-height:44px}',
+  '.evtog .arr{font-size:18px;font-weight:700;color:var(--accent);width:16px}',
+  ".evname{font-family:'Bebas Neue',Impact,sans-serif;font-weight:400;font-size:23px;line-height:1.05;color:var(--accent)}",
+  '.evbody{padding:4px 18px 16px;border-top:1px solid var(--line)}',
+  '.erow{display:grid;grid-template-columns:minmax(200px,2.2fr) minmax(110px,1fr) minmax(190px,1.6fr) minmax(120px,1fr);gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}',
+  '.erow.h{border-top:0;padding:10px 0;font-size:10.5px;font-weight:700;letter-spacing:.12em;text-transform:uppercase}',
+  '.erow input{padding:8px 10px;border:1.5px solid #ddd4cf;border-radius:8px;font:700 14px Poppins,sans-serif;background:#fff}',
+  '.erow input.w{width:110px;font-weight:500}',
+  '.evlink{padding-top:8px}.evlink input{max-width:520px}',
+  '.obtns{display:flex;gap:4px}',
+  '.obtn{min-height:34px;padding:5px 12px;border-radius:8px;font:700 12px Poppins,sans-serif;cursor:pointer;background:#fff;color:#000;border:1.5px solid #ddd4cf}',
+  '.obtn.on{background:var(--c);border-color:var(--c);color:#fff}',
+  '.drow{display:grid;grid-template-columns:minmax(200px,2fr) minmax(220px,3fr) minmax(90px,1fr);gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}',
+  '.drow.h{border-top:0;padding:0 0 4px;font-size:10.5px;font-weight:700;letter-spacing:.12em;text-transform:uppercase}',
+  /* Look swatches */
+  '.sw{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:10px}',
+  '.sw button{display:flex;flex-direction:column;gap:8px;align-items:stretch;padding:10px;border-radius:12px;cursor:pointer;font:700 13px Poppins,sans-serif;color:#000;background:#fff;border:1.5px solid #ddd4cf}',
+  '.sw button.on{border:2px solid var(--focus);box-shadow:0 0 0 3px var(--focus-tn)}',
+  '.sw button i{display:block;height:34px;border-radius:8px}',
+  '.sub{margin:0 0 12px;font-size:13px}',
+  '.kpis{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px}',
+  '.kpi{background:var(--raised);border:1px solid var(--line);border-radius:12px;padding:12px 14px}',
+  '.kpi b{display:block;font-size:26px;color:var(--accent)}',
+  'table{width:100%;border-collapse:collapse}',
+  'th{text-align:left;font-size:11.5px;text-transform:uppercase;letter-spacing:.06em;padding:8px 6px;border-bottom:1px solid var(--line)}',
+  'td{padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:top}',
+  'tr.click{cursor:pointer}tr.click:hover{background:var(--accent-tn)}',
+  '.tbl{overflow-x:auto}',
+  'input,textarea{width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:10px;background:var(--raised);color:var(--ink);font:500 14px Poppins,sans-serif}',
+  'textarea{min-height:120px}',
+  'label.l{display:block;font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;margin:10px 0 4px}',
+  '.b{display:inline-flex;align-items:center;justify-content:center;min-height:38px;padding:8px 14px;border-radius:10px;border:1px solid var(--line);background:var(--raised);color:var(--ink);font:600 13px Poppins,sans-serif;cursor:pointer;text-decoration:none}',
+  '.b.go{background:var(--accent);border-color:var(--accent);color:#fff}',
+  '.b.file{background:var(--good);border-color:var(--good);color:#fff}',
+  '.b.bad{background:var(--bad);border-color:var(--bad);color:#fff}',
+  '.b:disabled{opacity:.5}',
+  '.choice{display:flex;flex-wrap:wrap;gap:6px}',
+  '.choice button{min-height:36px;padding:6px 12px;border-radius:999px;border:1px solid var(--line);background:var(--raised);color:var(--ink);font:600 13px Poppins,sans-serif;cursor:pointer}',
+  '.choice button.on{background:var(--focus);border-color:var(--focus);color:#fff}',
+  '.row2{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px}',
+  '.warn{background:var(--warn-bg);border:1px solid var(--warn-line);color:var(--warn);border-radius:12px;padding:12px 14px;font-weight:600}',
+  '.tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:700;border:1px solid var(--line)}',
+  '.tag.paid{background:var(--good);border-color:var(--good);color:#fff}',
+  '.tag.retired{background:var(--dim);color:#fff}',
+  '.muted{color:var(--dim)}',
+  '.imgf{display:flex;gap:12px;align-items:center;flex-wrap:wrap}',
+  '.xbtn{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;flex:0 0 auto;border-radius:9px;border:1px solid var(--line);background:#fff;color:var(--ink);cursor:pointer}',
+  '.xwrap{position:fixed;inset:0;background:rgba(0,0,0,.5);display:none;align-items:center;justify-content:center;padding:20px;z-index:60}',
+  '.xwrap.on{display:flex}',
+  '.xpanel{width:min(1000px,100%);max-height:86vh;display:flex;flex-direction:column;gap:10px;background:#fff;border-radius:14px;padding:18px}',
+  '.xhead{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}',
+  '.xhead b{font-size:17px}',
+  '.xpanel textarea{flex:1;min-height:320px;width:100%;box-sizing:border-box;border:1px solid var(--line);border-radius:10px;padding:10px;font:400 12px ui-monospace,Menlo,Consolas,monospace;white-space:pre;overflow:auto}',
+  '.pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:14px}',
+  '.pbox{display:flex;flex-direction:column;gap:6px;padding:10px;border:1px solid var(--line);border-radius:12px}',
+  '.pbox .imgf .muted{display:none}',
+  '.slides{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:12px}',
+  '.slide{display:flex;flex-direction:column;gap:6px;align-items:flex-start}',
+  '.slide img{width:160px;height:120px;object-fit:cover;border-radius:10px;border:1px solid var(--line)}',
+  '.evphotos{padding-top:14px;display:flex;flex-direction:column;gap:8px}',
+  '.evpgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px}',
+  '.evp{display:flex;flex-direction:column;gap:6px;padding:10px;border:1px solid var(--line);border-radius:12px}',
+  '.evp .imgf .muted{display:none}',
+  '.imgf img{width:88px;height:88px;object-fit:cover;border-radius:10px;border:1px solid var(--line);background:var(--raised)}',
+  '.drawer{position:fixed;top:0;right:0;height:100%;width:min(520px,100vw);background:var(--card);border-left:1px solid var(--line);box-shadow:-10px 0 30px rgba(0,0,0,.3);' +
+    'transform:translateX(105%);transition:transform .2s;overflow-y:auto;padding:18px 20px 60px;z-index:30}',
+  '.drawer.on{transform:none}',
+  '.dm-web{display:block;min-height:46px;line-height:46px;margin-bottom:10px;border-radius:10px;background:#2f7fd4;color:#fff !important;text-align:center;font-weight:700;text-decoration:none;box-shadow:0 2px 0 #24619f}',
+  '.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#111;color:#fff;padding:10px 16px;border-radius:10px;font-weight:600;display:none;z-index:40}',
+  '.toast.on{display:block}',
+  '.flex{display:flex;gap:8px;flex-wrap:wrap;align-items:center}',
+  'code,pre{font:12.5px ui-monospace,Menlo,monospace;background:var(--raised);border:1px solid var(--line);border-radius:8px;padding:2px 6px}',
+  'pre{padding:10px;white-space:pre-wrap;word-break:break-all}',
+  /* 364'S SHAPE (5.32): our own screens carry the diagonal as well — square at
+     the top left and bottom right, rounded at the other two. */
+  '.b,.btn2,.pill,.sw,.xbtn,.pgnow,.tabs button,.seg button,button.go{border-radius:0 18px 0 18px !important}',
+  '.card,.xpanel,.pbox,.evp,.item,.slide img,.dm-web{border-radius:0 24px 0 24px !important}',
+  'input,select,textarea,.imgf img,.thumb{border-radius:0 12px 0 12px !important}',
+  /* 009 additions: the Sales list on Season, Sydney's Numbers row, the Downloads row */
+  '.sales{display:flex;flex-direction:column;padding:6px 20px}',
+  '.sline{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:10px 0;border-top:1px solid var(--line)}',
+  '.sline:first-child{border-top:0}',
+  '.sline>span:first-child{font-size:12px;font-weight:700;letter-spacing:.14em;text-transform:uppercase}',
+  '.sval{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;justify-content:flex-end}',
+  ".sval b{font-family:'Bebas Neue',Impact,sans-serif;font-weight:400;font-size:34px;line-height:1;color:var(--accent)}",
+  '.sval i{font-style:normal;font-size:12px;font-weight:600}',
+  '.sval small{min-width:96px;text-align:right;font-size:13px;font-weight:600;color:var(--dim)}',
+  '.sline.all .sval b{font-size:44px}',
+  '.nrow.syd{grid-template-columns:minmax(190px,2fr) repeat(2,minmax(100px,1fr)) minmax(140px,1.2fr) minmax(70px,.8fr) minmax(100px,1fr)}',
+  '.ntbl .in.syd{min-width:780px}',
+  '.dlbtns{display:flex;flex-wrap:wrap;gap:8px}',
+  '.obtn{min-height:34px;padding:5px 12px;font:700 12px Poppins,sans-serif;cursor:pointer;background:#fff;color:#000;border:1.5px solid #ddd4cf}',
+].join('\n');
+
+function ndShell(tab, title, inner, script) {
+  let group = '';
+  ND_GROUPS.forEach((g) => g[1].forEach((x) => { if (x[0] === tab) group = g[0]; }));
+  const body = String(inner || '');
+  const words = EVENT.name.toUpperCase().split(' ');
+  return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<title>' + esc(title) + ' · ' + esc(EVENT.name) + ' dashboard</title>' + FONTS +
+    '<style>' + ndThemeVars() + ND_CSS + '</style></head><body>' +
+    '<aside class="dm" id="dm" aria-label="Dashboard menu"><div class="dm-head"><span><span class="dm-word">' + words.map(esc).join('<br>') + '</span>' +
+    '<span class="dm-sub">Dashboard · 2027</span></span>' +
+    '<button type="button" class="dm-x" data-dm="close" aria-label="Close the menu">×</button></div>' +
+    '<nav class="dm-nav">' + ND_GROUPS.map((g) => '<div class="dm-group"><div class="dm-label">' + esc(g[0]) + '</div>' +
+      g[1].map((x) => '<a class="dm-item' + (x[0] === tab ? ' on' : '') + '" href="' + ndHref(x[0]) + '"' + (x[0] === tab ? ' aria-current="page"' : '') + '>' +
+        esc(x[1]) + '<span>›</span></a>').join('') + '</div>').join('') + '</nav>' +
+    '<div class="dm-foot"><a href="/" target="_blank" rel="noopener">Entry form ↗</a><a href="/dashboard/logout">Sign out</a></div></aside>' +
+    '<button type="button" class="dm-scrim" data-dm="close" aria-label="Close the menu" tabindex="-1"></button>' +
+    '<button type="button" class="dm-open" id="dm-open" data-dm="open" aria-expanded="false" aria-controls="dm"><span class="dm-lines"><i></i><i></i><i></i></span>Menu</button>' +
+    '<div class="dmain"><div class="main"><div class="dhead2">' + (group ? '<span class="dgroup">' + esc(group) + '</span>' : '') +
+    '<h1 class="dtitle">' + esc(title) + '</h1></div>' + body + '</div></div><div class="toast" id="toast"></div>' +
+    '<script>(' + ndMenuScript.toString() + ')();(' + ndCommon.toString() + ')();' +
+    (script ? '(' + script.toString() + ')(' + (script.data ? JSON.stringify(script.data).replace(/</g, '\\u003c') : '') + ');' : '') +
+    '</script></body></html>';
+}
+function ndWith(fn, data) { const f = fn; f.data = data; return f; }
+
+// Phone menu: open, close with × or the dimmed page, Escape closes.
+function ndMenuScript() {
+  var root = document.documentElement, pill = document.getElementById('dm-open');
+  var shut = function (back) { if (!root.classList.contains('dmo')) return; root.classList.remove('dmo');
+    if (pill) pill.setAttribute('aria-expanded', 'false'); if (back && pill) pill.focus(); };
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest ? e.target.closest('[data-dm]') : null; if (!b) return;
+    if (b.getAttribute('data-dm') === 'open') { root.classList.add('dmo'); if (pill) pill.setAttribute('aria-expanded', 'true');
+      var x = document.querySelector('.dm-x'); if (x) setTimeout(function () { x.focus(); }, 30); }
+    else shut(true);
+  });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') shut(true); });
+}
+
+// Shared browser helpers: $, toast, post, escH, and one-press [data-act] buttons.
+function ndCommon() {
+  window.$ = function (id) { return document.getElementById(id); };
+  window.toast = function (m, stay) { var t = $('toast'); t.textContent = m; t.className = 'toast on';
+    clearTimeout(window.__tt); if (!stay) window.__tt = setTimeout(function () { t.className = 'toast'; }, 3500); };
+  window.post = function (u, b) {
+    return fetch(u, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b || {}) })
+      .then(function (r) { return r.json(); }).catch(function () { return { ok: false, error: 'Could not reach the server.' }; });
+  };
+  window.escH = function (s) { var d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; };
+  Array.prototype.forEach.call(document.querySelectorAll('[data-act]'), function (b) {
+    b.onclick = function () {
+      if (b.getAttribute('data-confirm') && !confirm(b.getAttribute('data-confirm'))) return;
+      b.disabled = true;
+      post(b.getAttribute('data-act'), JSON.parse(b.getAttribute('data-body') || '{}')).then(function (d) {
+        b.disabled = false; toast(d.ok ? (d.message || 'Done.') : (d.error || 'That did not work.'), !d.ok);
+        if (d.ok && !b.hasAttribute('data-stay')) setTimeout(function () { location.reload(); }, 700);
+      });
+    };
+  });
+}
+
+function ndLogin(msg) {
+  return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in</title>' +
+    FONTS + '<style>' + ndThemeVars() + ND_CSS + '</style></head><body><div class="main" style="max-width:420px;padding-top:80px">' +
+    '<div class="card"><h1>' + esc(EVENT.name) + '</h1><p class="sub">Dashboard sign-in</p><label class="l" for="pw">Password</label>' +
+    '<input id="pw" type="password" autocomplete="current-password"><div style="margin-top:12px" class="flex"><button class="b go" id="go">Sign in</button>' +
+    '<span id="err" style="color:var(--bad);font-weight:600">' + esc(msg || '') + '</span></div></div></div>' +
+    '<script>(' + ndLoginScript.toString() + ')();</script></body></html>';
+}
+function ndLoginScript() {
+  var pw = document.getElementById('pw'), btn = document.getElementById('go'), err = document.getElementById('err');
+  function go() {
+    btn.disabled = true; err.textContent = '';
+    fetch('/dashboard/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: pw.value }) })
+      .then(function (r) { return r.json(); }).then(function (d) {
+        if (d.ok) location.href = '/dashboard'; else { err.textContent = d.error || 'That did not work.'; btn.disabled = false; } })
+      .catch(function () { err.textContent = 'Could not reach the server.'; btn.disabled = false; });
+  }
+  btn.onclick = go; pw.onkeydown = function (e) { if (e.key === 'Enter') go(); }; pw.focus();
+}
+
+// The money each race has taken. A pass covers more than one race, so each
+// entry's share of what its order took is split evenly across its races.
+// Card orders only; before refunds.
+async function ndTakenByRace(env) {
+  const rows = await all(env,
+    `SELECT s.race_code AS rc, e.price_cents AS pc, e.protection_cents AS prc,
+            o.amount_cents AS amt, o.goods_cents AS goods,
+            (SELECT COUNT(*) FROM starts s2 WHERE s2.entry_id = e.id) AS n
+       FROM starts s JOIN entries e ON e.id = s.entry_id JOIN orders o ON o.payment_ref = e.payment_ref
+      WHERE o.method = 'card'`);
+  const out = {};
+  rows.forEach((r) => {
+    const goods = Number(r.goods) || 0, n = Number(r.n) || 1;
+    const share = goods > 0 ? (Number(r.amt) || 0) * ((Number(r.pc) || 0) + (Number(r.prc) || 0)) / goods / n : 0;
+    out[r.rc] = (out[r.rc] || 0) + share;
+  });
+  return out;
+}
+
+/* ================================================================ SEASON ==== */
+
+async function ndSeason(env) {
+  const counts = await all(env,
+    `SELECT race_code, distance, COUNT(*) AS n FROM starts WHERE status = 'active' GROUP BY race_code, distance`);
+  const count = (rc, d) => counts.filter((x) => (!rc || x.race_code === rc) && (!d || x.distance === d))
+    .reduce((s, x) => s + Number(x.n), 0);
+  const byRace = await ndTakenByRace(env);
+
+  const s = await one(env,
+    `SELECT COALESCE(SUM(CASE WHEN ordered_at >= ? THEN amount_cents END), 0) AS today,
+            COALESCE(SUM(CASE WHEN ordered_at >= ? AND ordered_at < ? THEN amount_cents END), 0) AS yday,
+            COALESCE(SUM(CASE WHEN ordered_at >= ? THEN amount_cents END), 0) AS d7,
+            COALESCE(SUM(CASE WHEN ordered_at >= ? THEN amount_cents END), 0) AS d30,
+            COALESCE(SUM(CASE WHEN ordered_at >= ? THEN amount_cents END), 0) AS d90,
+            COALESCE(SUM(amount_cents), 0) AS allTime
+       FROM orders WHERE method = 'card'`,
+    [ndDayStart(0), ndDayStart(1), ndDayStart(0), ndDayStart(6), ndDayStart(29), ndDayStart(89)]);
+
+  // How many people entered in each period: one per entry, comp included,
+  // test orders not. Counted by order time, the same clock as the dollars.
+  const n = await one(env,
+    `SELECT COALESCE(SUM(CASE WHEN o.ordered_at >= ? THEN 1 END), 0) AS today,
+            COALESCE(SUM(CASE WHEN o.ordered_at >= ? AND o.ordered_at < ? THEN 1 END), 0) AS yday,
+            COALESCE(SUM(CASE WHEN o.ordered_at >= ? THEN 1 END), 0) AS d7,
+            COALESCE(SUM(CASE WHEN o.ordered_at >= ? THEN 1 END), 0) AS d30,
+            COALESCE(SUM(CASE WHEN o.ordered_at >= ? THEN 1 END), 0) AS d90,
+            COUNT(*) AS allTime
+       FROM entries e JOIN orders o ON o.payment_ref = e.payment_ref WHERE o.method <> 'test'`,
+    [ndDayStart(0), ndDayStart(1), ndDayStart(0), ndDayStart(6), ndDayStart(29), ndDayStart(89)]);
+
+  const kpi = (label, value, note) => '<div class="skpi"><small>' + esc(label) + '</small><b>' + esc(value) + '</b><span>' + esc(note) + '</span></div>';
+  const line = (label, k, cls) => {
+    const people = Number(n[k]) || 0;
+    return '<div class="sline' + (cls ? ' ' + cls : '') + '"><span>' + esc(label) + '</span>' +
+      '<span class="sval"><b>' + people.toLocaleString('en-AU') + '</b><i>' + (people === 1 ? 'person' : 'people') + '</i>' +
+      '<small>' + esc(ndCents(s[k])) + '</small></span></div>';
+  };
+
+  const inner =
+    '<div class="skpis">' +
+    kpi('Entries', count().toLocaleString('en-AU'), 'across ' + RACES.length + ' races') +
+    kpi('Taken', ndWhole(s.allTime), 'paid, before refunds') + '</div>' +
+    '<div class="card sales">' +
+    line('Sales today', 'today') + line('Sales yesterday', 'yday') + line('Last 7 days', 'd7') +
+    line('Last 30 days', 'd30') + line('Last 90 days', 'd90') + line('All time', 'allTime', 'all') + '</div>' +
+    '<div class="card stbl" style="padding:8px 18px 14px"><div class="in"><div class="srow h"><span>Race</span><span>Entries</span><span>Distances</span><span style="text-align:right">Taken</span></div>' +
+    RACES.map((r) => '<div class="srow"><span style="display:flex;flex-direction:column"><b style="font-size:14px">' + esc(r.name) + '</b>' +
+      '<span style="font-size:12px;font-weight:500">' + esc(r.date) + '</span></span>' +
+      '<span class="n">' + count(r.code) + '</span>' +
+      '<span style="font-size:12.5px;font-weight:600">' + DISTANCES.map((d) => esc(d.label) + ' ' + count(r.code, d.id)).join(' · ') + '</span>' +
+      '<span style="display:flex;align-items:center;justify-content:flex-end;gap:10px">' +
+      '<span style="font-weight:700;font-size:14px">' + ndWhole(byRace[r.code] || 0) + '</span>' +
+      '<button type="button" class="xbtn" data-x="' + esc(r.code) + '" data-name="' + esc(r.name) + '" title="Export ' + esc(r.name) + '" aria-label="Export ' + esc(r.name) + '">' +
+      '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+      '<path d="M12 3v12"></path><path d="m7 10 5 5 5-5"></path><path d="M4 21h16"></path></svg></button></span></div>').join('') +
+    '</div></div>' +
+    '<div class="xwrap" id="xwrap"><div class="xpanel"><div class="xhead"><div><b id="xname">Export</b>' +
+    '<div class="sub" id="xcount">Getting the records\u2026</div></div>' +
+    '<div style="display:flex;gap:8px"><button type="button" class="b go" id="xcopy">Copy everything</button>' +
+    '<button type="button" class="b" id="xclose">Close</button></div></div>' +
+    '<textarea id="xbox" readonly spellcheck="false"></textarea>' +
+    '<div class="sub">Every entry in this race, by race number. Tap Copy everything, then paste into a spreadsheet: it lands one entry per row, headings and all.</div>' +
+    '</div></div>';
+  return ndShell('season', 'Season', inner, ndSeasonScript);
+}
+
+function ndSeasonScript() {
+  var TAB = String.fromCharCode(9), NL = String.fromCharCode(10);
+  var open = function (code, name) {
+    $('xname').textContent = name;
+    $('xcount').textContent = 'Getting the records\u2026';
+    $('xbox').value = '';
+    $('xwrap').classList.add('on');
+    post('/dashboard/api/export-rows', { race: code }).then(function (d) {
+      if (!d.ok) { $('xcount').textContent = d.error || 'That did not work.'; return; }
+      var cell = function (v) { return String(v == null ? '' : v).replace(/[\t\r\n]+/g, ' '); };
+      $('xbox').value = [d.columns.join(TAB)].concat(d.rows.map(function (r) { return r.map(cell).join(TAB); })).join(NL);
+      $('xcount').textContent = d.rows.length + (d.rows.length === 1 ? ' entry' : ' entries') + ' \u00b7 ' + d.columns.length + ' columns';
+    });
+  };
+  Array.prototype.forEach.call(document.querySelectorAll('[data-x]'), function (b) {
+    b.onclick = function () { open(b.getAttribute('data-x'), b.getAttribute('data-name')); };
+  });
+  $('xclose').onclick = function () { $('xwrap').classList.remove('on'); };
+  $('xwrap').onclick = function (e) { if (e.target === $('xwrap')) $('xwrap').classList.remove('on'); };
+  $('xcopy').onclick = function () {
+    var box = $('xbox');
+    box.focus(); box.select();
+    var done = function () { $('xcopy').textContent = 'Copied'; setTimeout(function () { $('xcopy').textContent = 'Copy everything'; }, 2000); };
+    if (navigator.clipboard) { navigator.clipboard.writeText(box.value).then(done, function () { document.execCommand('copy'); done(); }); return; }
+    document.execCommand('copy'); done();
+  };
+}
+
+/* =============================================================== ENTRIES ==== */
+
+/*
+ * One row per entrant (one entry row), their races as buttons. Tap a race and
+ * it opens underneath: their details (shared by every race on the entry), that
+ * race's distance, wave and race number, and Withdraw.
+ */
+async function ndEntries(env) {
+  const rows = await all(env,
+    `SELECT s.id AS sid, s.race_code, s.bib, s.distance AS sdist, s.wave, s.status,
+            e.id AS eid, e.fname, e.lname, e.gender, e.age_group, e.email, e.notes, e.pass, e.protection,
+            e.price_cents, e.protection_cents, e.payment_ref, o.order_label, o.method
+       FROM starts s JOIN entries e ON e.id = s.entry_id LEFT JOIN orders o ON o.payment_ref = e.payment_ref
+      ORDER BY e.id DESC, s.race_code LIMIT 8000`);
+  const people = [], byId = {};
+  rows.forEach((x) => {
+    if (!byId[x.eid]) {
+      byId[x.eid] = {
+        eid: x.eid, first: x.fname || '', last: x.lname || '', email: x.email || '', gender: x.gender || '',
+        age: x.age_group || '', notes: x.notes || '', order: x.order_label || x.payment_ref || '',
+        method: x.method || '', pass: passLabel(x.pass),
+        prot: ((DEFAULT_PRICING.protection[x.protection] || {}).label) || x.protection || '',
+        paid: ndCents((Number(x.price_cents) || 0) + (Number(x.protection_cents) || 0)), s: [],
+      };
+      people.push(byId[x.eid]);
+    }
+    const r = raceFor(x.race_code) || {};
+    byId[x.eid].s.push({ sid: x.sid, race: x.race_code, raceName: r.name || x.race_code, dist: x.sdist,
+      wave: x.wave || '', bib: x.bib == null ? '' : x.bib, status: x.status });
+  });
+  const active = rows.filter((x) => x.status === 'active').length;
+  const taken = await one(env, `SELECT COALESCE(SUM(amount_cents), 0) AS c FROM orders WHERE method = 'card'`);
+  const kpi = (label, value) => '<div class="skpi sm"><small>' + esc(label) + '</small><b>' + esc(String(value)) + '</b></div>';
+  const distLabel = (id) => (distFor(id) || {}).label || id;
+  const personRow = (p, i) => {
+    const hay = [p.first, p.last, p.email, p.order, p.age].concat(p.s.map((s) => s.raceName + ' ' + distLabel(s.dist) + ' ' + s.bib)).join(' ').toLowerCase();
+    return '<div class="person" data-i="' + i + '" data-hay="' + esc(hay) + '" data-race="' + esc(p.s.map((s) => s.race).join(' ')) + '">' +
+      '<div class="pgrid"><span style="display:flex;flex-direction:column"><b style="font-size:14.5px">' + esc(p.first + ' ' + p.last) + '</b>' +
+      '<span style="font-size:12px;font-weight:500">' + esc([p.age, p.order].filter(Boolean).join(' · ')) + '</span></span>' +
+      '<span style="font-size:13px;font-weight:500;overflow:hidden;text-overflow:ellipsis">' + esc(p.email) + '</span>' +
+      '<span class="pills">' + p.s.map((s) => '<button type="button" class="chip' + (s.status === 'active' ? '' : ' moved') + '" data-sid="' + s.sid + '">' +
+        esc(s.raceName + ' · ' + distLabel(s.dist) + (s.bib !== '' ? ' · #' + s.bib : '') + (s.status === 'active' ? '' : ' · withdrawn')) + '</button>').join('') +
+      '</span></div><div class="slot"></div></div>';
+  };
+  const dl = (what, label) => '<button type="button" class="b line" data-list="' + what + '" data-name="' + esc(label) + '">' + esc(label) + '</button>';
+  const inner =
+    '<div class="skpis">' + kpi('Entries', active) + kpi('Taken', ndWhole(taken && taken.c)) + '</div>' +
+    '<div class="card" style="padding:16px;display:flex;flex-direction:column;gap:12px">' +
+    '<div class="esearch"><input type="search" id="q" aria-label="Search entries" placeholder="Name, email, race number, order">' +
+    '<span id="shown" style="font-size:13px;font-weight:700"></span>' +
+    '<button type="button" class="b line" id="dl" data-list="startlist" data-name="Start list">Download</button></div>' +
+    '<div class="pills" id="rf"><button type="button" class="pill on" data-race="">All races</button>' +
+    RACES.map((r) => '<button type="button" class="pill" data-race="' + esc(r.code) + '">' + esc(r.name) + '</button>').join('') + '</div></div>' +
+    '<div class="card etbl" style="padding:0;overflow:hidden"><div class="in"><div class="pgrid h"><span>Entrant</span><span>Email</span><span>Races — click one to open it</span></div>' +
+    people.map(personRow).join('') +
+    '<div id="none" style="padding:30px 18px;font-size:14px;font-weight:600;display:' + (people.length ? 'none' : 'block') + '">' +
+    (people.length ? 'Nobody matches that.' : 'No entries yet.') + '</div></div></div>' +
+    '<div class="card" style="display:flex;flex-direction:column;gap:10px"><h2 style="margin:0">Downloads</h2>' +
+    '<div style="font-size:13px;font-weight:500">Each one opens ready to copy. Tap Copy everything, then paste straight into Excel.</div>' +
+    '<div class="dlbtns">' + dl('waves', 'Wave counts') + dl('mailchimp', 'Mailchimp list') + dl('orders', 'Orders') + dl('everything', 'Everything') + '</div></div>' +
+    '<div class="xwrap" id="xwrap"><div class="xpanel"><div class="xhead"><div><b id="xname">Download</b>' +
+    '<div class="sub" id="xcount">Getting the records\u2026</div></div>' +
+    '<div style="display:flex;gap:8px"><button type="button" class="b go" id="xcopy">Copy everything</button>' +
+    '<button type="button" class="b" id="xclose">Close</button></div></div>' +
+    '<textarea id="xbox" readonly spellcheck="false"></textarea>' +
+    '<div class="sub">Tap Copy everything, then paste into Excel: it lands one row per line, headings and all.</div>' +
+    '</div></div>';
+  return ndShell('entries', 'Entries', inner, ndWith(ndEntriesScript, {
+    people,
+    dists: DISTANCES.map((d) => ({ id: d.id, label: d.label })),
+    waves: (() => { const o = {}; DISTANCES.forEach((d) => { o[d.id] = waveList(d.id); }); return o; })(),
+    genders: GENDERS, ages: AGE_GROUPS,
+    races: RACES.map((r) => ({ code: r.code, name: r.name, iso: r.iso })), today: sydneyToday(),
+  }));
+}
+
+function ndEntriesScript(D) {
+  (function () {
+    var TAB = String.fromCharCode(9), NL = String.fromCharCode(10);
+    var cell = function (v) { return String(v == null ? '' : v).replace(/[\t\r\n]+/g, ' '); };
+    Array.prototype.forEach.call(document.querySelectorAll('[data-list]'), function (b) {
+      b.onclick = function () {
+        var race = b.getAttribute('data-race') || '';
+        var label = b.getAttribute('data-name') + (race ? ' \u00b7 ' + ((D.races.filter(function (r) { return r.code === race; })[0] || {}).name || race) : '');
+        $('xname').textContent = label; $('xcount').textContent = 'Getting the records\u2026'; $('xbox').value = '';
+        $('xwrap').classList.add('on');
+        post('/dashboard/api/list-rows', { what: b.getAttribute('data-list'), race: race }).then(function (d) {
+          if (!d.ok) { $('xcount').textContent = d.error || 'That did not work.'; return; }
+          $('xbox').value = [d.columns.map(cell).join(TAB)].concat(d.rows.map(function (r) { return r.map(cell).join(TAB); })).join(NL);
+          $('xcount').textContent = d.rows.length + (d.rows.length === 1 ? ' row' : ' rows') + ' \u00b7 ' + d.columns.length + ' columns';
+        });
+      };
+    });
+    $('xclose').onclick = function () { $('xwrap').classList.remove('on'); };
+    $('xwrap').onclick = function (e) { if (e.target === $('xwrap')) $('xwrap').classList.remove('on'); };
+    $('xcopy').onclick = function () {
+      var box = $('xbox'); box.focus(); box.select();
+      var done = function () { $('xcopy').textContent = 'Copied'; setTimeout(function () { $('xcopy').textContent = 'Copy everything'; }, 2000); };
+      if (navigator.clipboard) { navigator.clipboard.writeText(box.value).then(done, function () { document.execCommand('copy'); done(); }); return; }
+      document.execCommand('copy'); done();
+    };
+  })();
+  var q = $('q'), shown = $('shown'), racePick = '', openId = null;
+  var all = document.querySelectorAll('.person');
+  function filter() {
+    var t = q.value.trim().toLowerCase(), n = 0;
+    Array.prototype.forEach.call(all, function (p) {
+      var ok = (!t || p.getAttribute('data-hay').indexOf(t) !== -1) && (!racePick || (' ' + p.getAttribute('data-race') + ' ').indexOf(' ' + racePick + ' ') !== -1);
+      p.style.display = ok ? '' : 'none'; if (ok) n++;
+    });
+    shown.textContent = n + (n === 1 ? ' entrant' : ' entrants');
+    if (all.length) $('none').style.display = n ? 'none' : 'block';
+    $('dl').setAttribute('data-race', racePick);
+  }
+  q.oninput = filter;
+  Array.prototype.forEach.call(document.querySelectorAll('#rf .pill'), function (b) {
+    b.onclick = function () {
+      Array.prototype.forEach.call(document.querySelectorAll('#rf .pill'), function (x) { x.classList.toggle('on', x === b); });
+      racePick = b.getAttribute('data-race'); filter();
+    };
+  });
+  filter();
+
+  function closeAll() {
+    Array.prototype.forEach.call(document.querySelectorAll('.slot'), function (s) { s.innerHTML = ''; });
+    Array.prototype.forEach.call(document.querySelectorAll('.chip.on'), function (c) { c.classList.remove('on'); });
+    openId = null;
+  }
+  Array.prototype.forEach.call(document.querySelectorAll('.chip'), function (c) {
+    c.onclick = function () {
+      var id = Number(c.getAttribute('data-sid'));
+      if (openId === id) { closeAll(); return; }
+      closeAll(); openId = id; c.classList.add('on');
+      var box = c.closest('.person'), p = D.people[Number(box.getAttribute('data-i'))];
+      var s = p.s.filter(function (x) { return x.sid === id; })[0];
+      draw(box.querySelector('.slot'), p, s);
+    };
+  });
+
+  function inp(k, label, v) { return '<label><span>' + label + '</span><input name="' + k + '" value="' + escH(v) + '"></label>'; }
+  function ro(label, v) { return '<label><span>' + label + '</span><div class="ro">' + escH(v || '—') + '</div></label>'; }
+  function pills(id, list, on) {
+    return '<div class="pills" id="' + id + '">' + list.map(function (o) {
+      return '<button type="button" class="pill' + (String(o[0]) === String(on) ? ' on' : '') + '" data-v="' + escH(o[0]) + '">' + escH(o[1]) + '</button>'; }).join('') + '</div>';
+  }
+  function draw(slot, p, s) {
+    var live = s.status === 'active';
+    var dist = s.dist, wave = s.wave, gender = p.gender, age = p.age;
+    var distName = function (id) { var d = D.dists.filter(function (x) { return x.id === id; })[0]; return d ? d.label : id; };
+    var h = '<div class="epanel">' +
+      '<div class="flex" style="justify-content:space-between;align-items:baseline"><span style="font-family:\'Bebas Neue\',Impact,sans-serif;font-size:26px;line-height:1;color:var(--accent)">' +
+      escH(s.raceName + ' · ' + distName(s.dist)) + '</span><span class="stat' + (live ? '' : ' grey') + '">' +
+      escH(live ? 'Entered' + (p.method === 'card' ? '' : ' · ' + p.method) : 'Withdrawn') + '</span></div>' +
+      '<div class="fgrid" data-p>' + inp('fname', 'First name', p.first) + inp('lname', 'Last name', p.last) +
+      inp('email', 'Email', p.email) + inp('notes', 'Notes', p.notes) + '</div>' +
+      '<div class="fgrid"><label><span>Gender</span>' + pills('gd', D.genders.map(function (g) { return [g, g]; }), gender) + '</label>' +
+      '<label><span>Age group</span>' + pills('ag', D.ages.map(function (a) { return [a, a]; }), age) + '</label></div>' +
+      '<div class="fgrid" style="padding-top:12px;border-top:1px solid var(--line)">' +
+      '<label><span>Distance</span>' + pills('ds', D.dists.map(function (d) { return [d.id, d.label]; }), dist) + '</label>' +
+      '<label><span>Wave</span><div id="wvbox"></div></label>' +
+      '<label><span>Race number</span><input id="bib" value="' + escH(s.bib) + '"></label>' +
+      ro('Entry', p.pass) + ro('Entry protection', p.prot) + ro('Paid', p.paid) + ro('Order', p.order) + '</div>' +
+      '<div style="font-size:12.5px;font-weight:500">Name, email, gender, age group and notes are shared by every race on this entry. Distance, wave and race number belong to this race only.</div>' +
+      '<div class="flex"><button type="button" class="b save" id="sv">Save changes</button>' +
+      (live ? D.races.filter(function (r) {
+        return r.code !== s.race && r.iso > D.today && !p.s.some(function (x) { return x.race === r.code; });
+      }).map(function (r) {
+        return '<button type="button" class="b acc" data-move="' + escH(r.code) + '" data-mname="' + escH(r.name) + '">Move to ' + escH(r.name) + '</button>';
+      }).join('') : '') +
+      (live ? '<button type="button" class="b acc" id="wd">Withdraw from ' + escH(s.raceName) + '</button>' : '') +
+      '<button type="button" class="b plain" id="cl">Close</button></div></div>';
+    slot.innerHTML = h;
+    var pick = function (boxId, set) {
+      Array.prototype.forEach.call(slot.querySelectorAll('#' + boxId + ' .pill'), function (b) {
+        b.onclick = function () {
+          Array.prototype.forEach.call(slot.querySelectorAll('#' + boxId + ' .pill'), function (x) { x.classList.toggle('on', x === b); });
+          set(b.getAttribute('data-v'));
+        };
+      });
+    };
+    var drawWaves = function () {
+      var list = D.waves[dist] || [];
+      if (list.indexOf(wave) === -1) wave = list.length === 1 ? list[0] : '';
+      slot.querySelector('#wvbox').innerHTML = list.length ? pills('wv', list.map(function (w) { return [w, w]; }), wave) : '<div class="ro">—</div>';
+      pick('wv', function (v) { wave = v; });
+    };
+    drawWaves();
+    pick('gd', function (v) { gender = v; });
+    pick('ag', function (v) { age = v; });
+    pick('ds', function (v) { dist = v; drawWaves(); });
+    slot.querySelector('#cl').onclick = closeAll;
+    Array.prototype.forEach.call(slot.querySelectorAll('[data-move]'), function (b) {
+      b.onclick = function () {
+        var to = b.getAttribute('data-move'), name = b.getAttribute('data-mname');
+        if (!confirm('Move ' + p.first + ' ' + p.last + ' from ' + s.raceName + ' to ' + name + '? They keep their distance and wave and get a new race number in ' +
+          name + '. Race number ' + (s.bib === '' ? '(none)' : s.bib) + ' in ' + s.raceName + ' is not reused. No money changes hands.')) return;
+        b.disabled = true;
+        post('/dashboard/api/move-race', { sid: s.sid, to: to }).then(function (d) {
+          b.disabled = false; toast(d.ok ? d.message : d.error, !d.ok); if (d.ok) setTimeout(function () { location.reload(); }, 1200); });
+      };
+    });
+    if (slot.querySelector('#wd')) slot.querySelector('#wd').onclick = function () {
+      if (!confirm('Withdraw ' + p.first + ' ' + p.last + ' from ' + s.raceName + '? Their other races stay as they are. No money is refunded here.')) return;
+      post('/dashboard/api/withdraw', { sid: s.sid }).then(function (d) {
+        toast(d.ok ? d.message : d.error, !d.ok); if (d.ok) setTimeout(function () { location.reload(); }, 900); });
+    };
+    slot.querySelector('#sv').onclick = function () {
+      var btn = this, body = { sid: s.sid, gender: gender, age_group: age, distance: dist, wave: wave, bib: slot.querySelector('#bib').value };
+      Array.prototype.forEach.call(slot.querySelectorAll('[data-p] input'), function (i) { body[i.name] = i.value; });
+      if ((D.waves[dist] || []).length && !wave) { toast('Choose a wave.', true); return; }
+      btn.disabled = true;
+      post('/dashboard/api/entry-save', body).then(function (d) {
+        btn.disabled = false; toast(d.ok ? 'Saved.' : (d.error || 'That did not save.'), !d.ok);
+        if (d.ok) setTimeout(function () { location.reload(); }, 700);
+      });
+    };
+  }
+}
+
+// Move one race start to the other race. Distance and wave stay; the race
+// number is the next free one in the new race; the old number is not reused,
+// because nextBib only ever counts up from the highest number given.
+async function ndMoveRace(env, b) {
+  const sid = Number(b.sid) || -1;
+  const row = await one(env, `SELECT * FROM v_rows WHERE start_id = ?`, [sid]);
+  if (!row) return { ok: false, error: 'Could not find that entry.' };
+  if (row.status !== 'active') return { ok: false, error: 'That entry is withdrawn, so it cannot be moved.' };
+  const to = clean(b.to, 4).toUpperCase();
+  const race = raceFor(to);
+  if (!race) return { ok: false, error: 'No such race.' };
+  if (to === row.race_code) return { ok: false, error: 'They are already in ' + race.name + '.' };
+  if (race.iso <= sydneyToday()) return { ok: false, error: race.name + ' has already been run.' };
+  const there = await one(env, `SELECT id FROM starts WHERE entry_id = ? AND race_code = ?`, [row.entry_id, to]);
+  if (there) return { ok: false, error: row.fname + ' ' + row.lname + ' is already in ' + race.name + ' on this entry.' };
+  let bib = null;
+  for (let attempt = 0; attempt < 5 && bib == null; attempt++) {
+    const next = await nextBib(env, to);
+    try {
+      await runSql(env, `UPDATE starts SET race_code = ?, bib = ?, updated_at = ? WHERE id = ?`, [to, next, nowTs(), sid]);
+      bib = next;
+    } catch (err) {
+      if (String(err).indexOf('UNIQUE') === -1) throw err;
+    }
+  }
+  if (bib == null) return { ok: false, error: 'Could not give a race number in ' + race.name + '. Try again.' };
+  if (row.bib != null) await runSql(env,
+    `UPDATE race_config SET bib_high = MAX(COALESCE(bib_high, 0), ?) WHERE race_code = ?`, [row.bib, row.race_code]);
+  const from = raceFor(row.race_code) || { name: row.race_code };
+  await logChange(env, OPERATOR_LABEL, row, 'race', from.name + (row.bib != null ? ' #' + row.bib : ''), race.name + ' #' + bib, 'dashboard move');
+  return { ok: true, message: row.fname + ' ' + row.lname + ' is now in ' + race.name + ' with race number ' + bib + '.' };
+}
+
+async function ndEntrySave(env, b) {
+  const sid = Number(b.sid) || -1;
+  const row = await one(env, `SELECT * FROM v_rows WHERE start_id = ?`, [sid]);
+  if (!row) return { ok: false, error: 'Could not find that entry.' };
+  const fname = cleanName(b.fname), lname = cleanName(b.lname);
+  if (!fname || !lname) return { ok: false, error: 'A first and last name are needed.' };
+  const gender = clean(b.gender, 10);
+  if (gender && GENDERS.indexOf(gender) === -1) return { ok: false, error: 'Choose a gender.' };
+  const age = clean(b.age_group, 10);
+  if (age && AGE_GROUPS.indexOf(age) === -1) return { ok: false, error: 'Choose an age group.' };
+  const dist = clean(b.distance, 4);
+  if (!distFor(dist)) return { ok: false, error: 'Choose a distance.' };
+  const wave = clean(b.wave, 10);
+  const waves = waveList(dist);
+  if (waves.length && waves.indexOf(wave) === -1) return { ok: false, error: 'Choose a wave in the ' + distFor(dist).label + '.' };
+  const bib = clean(b.bib, 12);
+  if (bib && !/^[0-9]+$/.test(bib)) return { ok: false, error: 'A race number is a whole number.' };
+  return await dashEdit(env, { ref: String(sid), updates: {
+    FNAME: fname, LNAME: lname, EMAIL: clean(b.email, 120).toLowerCase(), NOTES: clean(b.notes, 200),
+    GENDER: gender, AGEGROUP: age, RACE_ID: dist, WAVE: wave, BIB: bib,
+  } });
+}
+
+// The spreadsheet downloads: the same lists the old dashboard gave, as files.
+// The rows behind each Entries list, for the copy box (and the old file route).
+async function ndListData(env, what, race) {
+  let header = [], rows = [], name = 'run21syd';
+  if (what === 'startlist' || what === 'orders') {
+    const u = new URL('https://x/?include_test=1&view=' + (what === 'orders' ? 'orders' : 'startlist') + (race ? '&race=' + race : ''));
+    const out = await exportRows(env, u);
+    header = out.header; rows = out.rows; name = out.name;
+  } else if (what === 'waves') {
+    const w = await dashWaves(env, '');
+    header = ['DISTANCE', 'WAVE', 'TARGET', 'ENTRIES'];
+    w.distances.forEach((d) => d.waves.forEach((x) => rows.push([d.distance, x.wave, x.target || '', x.count])));
+    name = 'run21syd-wave-counts';
+  } else if (what === 'mailchimp') {
+    const m = await dashMailchimp(env);
+    header = ['EMAIL', 'FIRST NAME', 'LAST NAME', 'DISTANCE', 'PASS'];
+    rows = m.list.map((r) => [r.email, r.fname, r.lname, r.distance, r.pass]);
+    name = 'run21syd-mailchimp';
+  } else if (what === 'everything') {
+    const ex = await dashExport(env);
+    const lines = String(ex.tsv || '').split('\n').map((l) => l.split('\t'));
+    header = lines.shift() || []; rows = lines;
+    name = 'run21syd-everything';
+  } else {
+    return null;
+  }
+  return { header, rows, name };
+}
+
+async function ndDownload(env, url) {
+  const d = await ndListData(env, clean(url.searchParams.get('what'), 20), clean(url.searchParams.get('race'), 4).toUpperCase());
+  if (!d) return new Response('Unknown download.', { status: 404 });
+  const header = d.header, rows = d.rows, name = d.name, stamp = sydneyToday();
+  return new Response(toCsv(header, rows), { headers: {
+    'content-type': 'text/csv; charset=utf-8', 'cache-control': 'no-store',
+    'content-disposition': 'attachment; filename="' + name + '-' + stamp + '.csv"' } });
+}
+
+/* =============================================================== NUMBERS ==== */
+
+async function ndNumbers(env) {
+  const rows = [];
+  for (const r of RACES) {
+    const cfg = await one(env, `SELECT * FROM race_config WHERE race_code = ?`, [r.code]);
+    const s = await one(env,
+      `SELECT COUNT(*) AS active, COUNT(bib) AS bibbed, MAX(bib) AS top FROM starts WHERE race_code = ? AND status = 'active'`, [r.code]);
+    rows.push({ r, cfg, s, next: cfg ? await nextBib(env, r.code) : null });
+  }
+  const row = (x) => {
+    const c = x.cfg || {}, waiting = Number(x.s.active || 0) - Number(x.s.bibbed || 0);
+    return '<div class="nrow syd" data-race="' + esc(x.r.code) + '"><span style="display:flex;flex-direction:column"><b style="font-size:13.5px">' + esc(x.r.name) + '</b>' +
+      '<span style="font-size:12px;font-weight:500">' + esc(x.r.date) + '</span></span>' +
+      '<input aria-label="First number" name="bib_start" type="number" min="1" value="' + esc(c.bib_start == null ? '' : c.bib_start) + '">' +
+      '<input aria-label="Second run from" name="bib_offset" type="number" min="1" value="' + esc(c.bib_offset == null ? '' : c.bib_offset) + '">' +
+      '<span class="obtns"><button type="button" class="obtn' + (Number(c.bib_run) === 2 ? '' : ' on') + '" style="--c:var(--focus)" data-act="/dashboard/api/bib-run" data-body=\'' +
+        esc(JSON.stringify({ race: x.r.code, run: 1 })) + '\'>Run 1</button>' +
+      '<button type="button" class="obtn' + (Number(c.bib_run) === 2 ? ' on' : '') + '" style="--c:var(--focus)" data-act="/dashboard/api/bib-run" data-body=\'' +
+        esc(JSON.stringify({ race: x.r.code, run: 2 })) + '\' data-confirm="Switch ' + esc(x.r.name) + ' to its second run? New entries start from the second-run number. Numbers already given do not move.">Run 2</button></span>' +
+      '<span class="nnext">' + (x.next == null ? '—' : x.next) + '</span>' +
+      '<span style="font-size:13px;font-weight:600">' + Number(x.s.bibbed || 0) + ' given' +
+      (waiting > 0 ? '<br><span style="color:var(--bad)">' + waiting + ' waiting</span>' : '') + '</span></div>';
+  };
+  const tools = (x) => '<div class="lrow"><b>' + esc(x.r.name) + '</b><span class="flex">' +
+    '<button type="button" class="b" data-act="/dashboard/api/bib-renumber" data-body=\'' + esc(JSON.stringify({ race: x.r.code })) + '\' data-confirm="Renumber every entry in ' +
+      esc(x.r.name) + ' in the order they entered, from the current starting number? Every race number in this race can change.">Renumber in entry order</button>' +
+    '<button type="button" class="b bad" data-act="/dashboard/api/bib-clear" data-body=\'' + esc(JSON.stringify({ race: x.r.code })) + '\' data-confirm="Clear EVERY race number in ' +
+      esc(x.r.name) + '? Nobody in this race will have a number until you renumber.">Clear all numbers</button></span></div>';
+  const inner = '<div class="card" style="display:flex;flex-direction:column;gap:12px"><span style="display:flex;flex-direction:column;gap:4px">' +
+    '<h2 style="margin:0">Race numbers</h2><span style="font-size:13px;font-weight:500">Each race has its own numbers, given the moment an entry is paid, in order, ' +
+    'whatever the distance. A Two Series Pass gets a number in each race. Switching a race to its second run sends new entries to the second-run number; numbers already given never move.</span></span>' +
+    '<div class="ntbl"><div class="in syd"><div class="nrow syd h"><span>Race</span><span>First number</span><span>Second run from</span><span>Run</span><span>Next</span><span>Given</span></div>' +
+    rows.map(row).join('') + '</div></div></div>' +
+    '<div class="card" style="display:flex;flex-direction:column;gap:4px"><h2 style="margin:0">Renumbering</h2>' +
+    '<span style="font-size:13px;font-weight:500">For the race office only, and not once numbers are printed.</span>' + rows.map(tools).join('') + '</div>';
+  return ndShell('numbers', 'Numbers', inner, ndNumbersScript);
+}
+
+function ndNumbersScript() {
+  Array.prototype.forEach.call(document.querySelectorAll('.nrow[data-race] input'), function (inp) {
+    var was = inp.value;
+    inp.onchange = function () {
+      var row = inp.closest('.nrow');
+      post('/dashboard/api/bib-config', { race: row.getAttribute('data-race'), bib_start: row.querySelector('[name=bib_start]').value,
+        bib_offset: row.querySelector('[name=bib_offset]').value }).then(function (d) {
+        toast(d.ok ? (d.message || 'Saved.') : (d.error || 'That did not save.'), !d.ok);
+        if (d.ok) setTimeout(function () { location.reload(); }, 700); else inp.value = was;
+      });
+    };
+  });
+}
+
+async function ndBibConfig(env, b) {
+  const code = clean(b.race, 4).toUpperCase();
+  if (!raceFor(code)) return { ok: false, error: 'No such race.' };
+  const start = Math.floor(Number(b.bib_start)), offset = Math.floor(Number(b.bib_offset));
+  if (!(start >= 1) || !(offset >= 1)) return { ok: false, error: 'Numbers are whole numbers, 1 or more.' };
+  if (offset <= start) return { ok: false, error: 'The second run has to start above the first number.' };
+  await runSql(env, `UPDATE race_config SET bib_start = ?, bib_offset = ? WHERE race_code = ?`, [start, offset, code]);
+  await logChange(env, OPERATOR_LABEL, null, 'bib', '', code + ' first ' + start + ', second run ' + offset, 'dashboard');
+  return { ok: true, message: 'Saved.' };
+}
+
+/* =============================================================== PRICING ==== */
+
+async function ndPricing(env) {
+  const p = await getPricing(env);
+  const band = bandNow(p);
+  const cell = (d, k, which) => '<label class="pl"><b>$</b><input aria-label="Price" name="p_' + d + '_' + k + '_' + which +
+    '" type="number" min="0" step="0.01" value="' + esc(String(p.entries[d][k][which])) + '" style="width:90px;text-align:right"></label>';
+  const prow = (d, k, which, label, until) => '<div class="prow' + (band === which ? ' now' : '') + '"><span class="pname"><i></i><b style="padding:6px 8px">' +
+    esc(label) + '</b></span>' + cell(d, k, which) + '<span class="pl">' + esc(until) + '</span><span class="ptoday">' + (band === which ? 'Today' : '') + '</span></div>';
+  const ebDate = new Date(p.earlyBirdUntil + 'T12:00:00Z');
+  const ebText = isNaN(ebDate) ? '' : 'until ' + ebDate.toLocaleDateString('en-AU', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+  const inner =
+    '<div class="card" style="display:flex;flex-direction:column;gap:12px" id="pricing">' +
+    '<div style="font-size:13px;font-weight:500">The early bird price holds until the end of the date below, Sydney time, then the standard price runs to race day. ' +
+    'The price someone sees today is marked green. Every change saves as you make it.</div>' +
+    '<div class="fgrid"><label><span>Early bird until</span><input name="earlyBirdUntil" type="date" value="' + esc(p.earlyBirdUntil) + '"></label></div></div>' +
+    DISTANCES.map((d) => '<div class="card" style="display:flex;flex-direction:column;gap:10px"><span class="evname" style="font-size:24px">' + esc(d.label) + '</span>' +
+      PASSES.map((k) => '<div class="ptype"><div class="plabel">' + esc(k.label) + '</div>' +
+        prow(d.id, k.code, 'early', 'Early bird', ebText) + prow(d.id, k.code, 'std', 'Standard', 'to race day') + '</div>').join('') + '</div>').join('') +
+    '<div class="card" style="display:flex;flex-direction:column;gap:10px"><span class="evname" style="font-size:24px">Entry protection</span>' +
+    '<div style="font-size:13px;font-weight:500">Added to each entry that chooses it. The standard entry is always $0.</div>' +
+    ['flexible', 'refundable'].map((k) => '<div class="prow"><span class="pname"><i></i><b style="padding:6px 8px">' + esc(p.protection[k].label) + '</b></span>' +
+      '<label class="pl"><b>$</b><input aria-label="Price" name="prot_' + k + '" type="number" min="0" step="0.01" value="' + esc(String(p.protection[k].price)) +
+      '" style="width:90px;text-align:right"></label></div>').join('') + '</div>';
+  return ndShell('pricing', 'Pricing', inner, ndPricingScript);
+}
+
+function ndPricingScript() {
+  var inputs = document.querySelectorAll('.main input');
+  var before = {};
+  Array.prototype.forEach.call(inputs, function (i) { before[i.name] = i.value; });
+  Array.prototype.forEach.call(inputs, function (inp) {
+    inp.onchange = function () {
+      var body = {};
+      Array.prototype.forEach.call(inputs, function (i) { body[i.name] = i.value; });
+      post('/dashboard/api/pricing', body).then(function (d) {
+        toast(d.ok ? (d.message || 'Saved.') : (d.error || 'That did not save.'), !d.ok);
+        if (d.ok) setTimeout(function () { location.reload(); }, 700);
+        else Array.prototype.forEach.call(inputs, function (i) { i.value = before[i.name]; });
+      });
+    };
+  });
+}
+
+async function ndPricingSave(env, b) {
+  if (!env.KV) return { ok: false, error: 'The KV binding is missing on the Worker.' };
+  const p = await getPricing(env);
+  const date = clean(b.earlyBirdUntil, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { ok: false, error: 'The early bird date must be a date.' };
+  for (const d of DISTANCE_IDS) {
+    for (const k of PASS_CODES) {
+      for (const which of ['early', 'std']) {
+        const v = Number(b['p_' + d + '_' + k + '_' + which]);
+        if (!isFinite(v) || v <= 0) return { ok: false, error: 'Every entry price must be more than $0.' };
+        p.entries[d][k][which] = money(v);
+      }
+    }
+  }
+  for (const k of ['flexible', 'refundable']) {
+    const v = Number(b['prot_' + k]);
+    if (!isFinite(v) || v < 0) return { ok: false, error: 'Entry protection prices are $0 or more.' };
+    p.protection[k].price = money(v);
+  }
+  p.earlyBirdUntil = date;
+  p.surchargePct = 0;   // no card fee
+  await env.KV.put('pricing', JSON.stringify(p));
+  await logChange(env, OPERATOR_LABEL, null, 'pricing-set', '', '', JSON.stringify(p));
+  return { ok: true, message: 'Saved. The entry form uses it straight away.' };
+}
+
+/* ============================================================= DISCOUNTS ==== */
+
+async function ndDiscounts(env) {
+  const codes = await all(env, `SELECT * FROM promo_codes ORDER BY active DESC, code`);
+  const usesRows = await all(env,
+    `SELECT UPPER(promo_code) AS c, COUNT(*) AS n FROM orders WHERE promo_code IS NOT NULL AND promo_code <> '' AND method <> 'test' GROUP BY UPPER(promo_code)`);
+  const uses = {}; usesRows.forEach((u) => { uses[u.c] = Number(u.n); });
+  const now = nowTs();
+  const list = codes.map((c) => {
+    const used = uses[String(c.code).toUpperCase()] || 0;
+    const off = c.type === 'fixed' ? ndCents(c.value) + ' off' : Number(c.value) + '% off';
+    const expired = c.expires_at && c.expires_at < now;
+    const full = c.max_uses != null && used >= Number(c.max_uses);
+    const data = { code: c.code, type: c.type === 'fixed' ? 'fixed' : 'percentage',
+      value: c.type === 'fixed' ? dollars(c.value) : c.value, ends: ndIsoOf(c.expires_at),
+      max: c.max_uses == null ? '' : c.max_uses, note: c.note || '' };
+    return '<div class="pcrow" data-row="' + esc(JSON.stringify(data)) + '">' +
+      '<span style="display:flex;flex-direction:column"><b class="pccode">' + esc(c.code) + '</b><span style="font-size:12.5px;font-weight:500">' +
+      esc(off + (c.note ? ' · ' + c.note : '')) + '</span></span>' +
+      '<span style="font-size:12.5px;font-weight:600">' + (c.expires_at ? 'Until ' + esc(sydney(c.expires_at)) : 'No end date') +
+      (expired ? '<br><span style="color:var(--bad)">Expired</span>' : '') + '</span>' +
+      '<span style="font-size:12.5px;font-weight:600">' + used + (c.max_uses == null ? ' used' : ' of ' + c.max_uses + ' used') +
+      (full ? '<br><span style="color:var(--bad)">Used up</span>' : '') + '</span>' +
+      '<span class="obtns"><button type="button" class="obtn' + (Number(c.active) === 1 ? ' on' : '') + '" style="--c:var(--focus)" data-act="/dashboard/api/promo-on" data-body=\'' +
+        esc(JSON.stringify({ code: c.code, on: 1 })) + '\'>On</button>' +
+      '<button type="button" class="obtn' + (Number(c.active) === 1 ? '' : ' on') + '" style="--c:var(--bad)" data-act="/dashboard/api/promo-on" data-body=\'' +
+        esc(JSON.stringify({ code: c.code, on: 0 })) + '\'>Off</button></span>' +
+      '<span class="flex"><button type="button" class="b" data-edit>Edit</button><button type="button" class="b" data-act="/dashboard/api/promo-del" data-body=\'' +
+        esc(JSON.stringify({ code: c.code })) + '\' data-confirm="Delete ' + esc(c.code) + '? Orders that used it keep their discount.">Delete</button></span></div>';
+  }).join('');
+  const inner = '<div class="card" style="display:flex;flex-direction:column;gap:12px" id="promos"><span style="display:flex;flex-direction:column;gap:4px">' +
+    '<h2 style="margin:0">Promo codes</h2><span style="font-size:13px;font-weight:500">One code per order, typed on the order screen. It comes off the entries and ' +
+    'entry protection. An order that comes to $0 is entered straight away with no payment.</span></span>' +
+    (list || '<div style="font-size:13.5px;font-weight:600">No promo codes yet.</div>') +
+    '<div class="pcform" id="pcform"><div class="plabel" id="pctitle">Add a promo code</div>' +
+    '<div class="fgrid"><label><span>Code</span><input id="pc-code" autocomplete="off" placeholder="RUNSYD"></label>' +
+    '<label><span>Off</span><span class="pills" id="pc-kind"><button type="button" class="pill on" data-k="percentage">% off</button><button type="button" class="pill" data-k="fixed">$ off</button></span></label>' +
+    '<label><span id="pc-amt-l">Percent off</span><input id="pc-amount" type="number" min="0" step="0.01"></label>' +
+    '<label><span>Last day (optional)</span><input id="pc-ends" type="date"></label>' +
+    '<label><span>Number of uses (blank = no limit)</span><input id="pc-max" type="number" min="1"></label>' +
+    '<label><span>Note (for you)</span><input id="pc-note"></label></div>' +
+    '<div class="flex" style="margin-top:6px"><button type="button" class="b save" id="pc-save">Save code</button><button type="button" class="b plain" id="pc-clear" hidden>Cancel</button></div></div></div>';
+  return ndShell('discounts', 'Discounts', inner, ndDiscountsScript);
+}
+
+function ndDiscountsScript() {
+  var kind = 'percentage', editing = '';
+  var setKind = function (k) {
+    kind = k;
+    Array.prototype.forEach.call(document.querySelectorAll('#pc-kind .pill'), function (x) { x.classList.toggle('on', x.getAttribute('data-k') === k); });
+    $('pc-amt-l').textContent = k === 'fixed' ? 'Dollars off' : 'Percent off';
+  };
+  Array.prototype.forEach.call(document.querySelectorAll('#pc-kind .pill'), function (b) { b.onclick = function () { setKind(b.getAttribute('data-k')); }; });
+  var reset = function () {
+    editing = ''; $('pctitle').textContent = 'Add a promo code'; $('pc-clear').hidden = true;
+    ['pc-code', 'pc-amount', 'pc-ends', 'pc-max', 'pc-note'].forEach(function (id) { $(id).value = ''; });
+    setKind('percentage');
+  };
+  $('pc-clear').onclick = reset;
+  Array.prototype.forEach.call(document.querySelectorAll('[data-edit]'), function (b) {
+    b.onclick = function () {
+      var d = JSON.parse(b.closest('[data-row]').getAttribute('data-row'));
+      editing = d.code; $('pctitle').textContent = 'Edit ' + d.code; $('pc-clear').hidden = false;
+      $('pc-code').value = d.code; $('pc-amount').value = d.value; $('pc-ends').value = d.ends || '';
+      $('pc-max').value = d.max; $('pc-note').value = d.note || ''; setKind(d.type);
+      $('pcform').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    };
+  });
+  $('pc-save').onclick = function () {
+    var btn = this; btn.disabled = true;
+    post('/dashboard/api/promo-save', { original: editing, code: $('pc-code').value, type: kind, value: $('pc-amount').value,
+      ends: $('pc-ends').value, max: $('pc-max').value, note: $('pc-note').value }).then(function (d) {
+      btn.disabled = false; toast(d.ok ? d.message : d.error, !d.ok); if (d.ok) setTimeout(function () { location.reload(); }, 700);
+    });
+  };
+}
+
+async function ndPromoSave(env, b) {
+  const code = clean(b.code, 40).toUpperCase().replace(/\s+/g, '');
+  if (!/^[A-Z0-9_-]{2,40}$/.test(code)) return { ok: false, error: 'A code is letters and numbers, at least two.' };
+  const type = b.type === 'fixed' ? 'fixed' : 'percentage';
+  const v = Number(b.value);
+  if (!isFinite(v) || v <= 0) return { ok: false, error: 'Say how much comes off.' };
+  if (type === 'percentage' && v > 100) return { ok: false, error: 'A percentage cannot be more than 100.' };
+  const value = type === 'fixed' ? cents(v) : v;
+  const maxS = String(b.max == null ? '' : b.max).trim();
+  const max = maxS === '' ? null : Math.floor(Number(maxS));
+  if (max != null && !(max >= 1)) return { ok: false, error: 'Number of uses is 1 or more, or blank for no limit.' };
+  const ends = clean(b.ends, 10);
+  if (ends && !/^\d{4}-\d{2}-\d{2}$/.test(ends)) return { ok: false, error: 'The last day must be a date.' };
+  const expires = ends ? ndMidnight(ends) + 86399 : null;
+  const original = clean(b.original, 40).toUpperCase();
+  if (code !== original) {
+    const clash = await one(env, `SELECT code FROM promo_codes WHERE code = ?`, [code]);
+    if (clash) return { ok: false, error: code + ' already exists.' };
+  }
+  await runSql(env,
+    `INSERT INTO promo_codes (code, type, value, max_uses, active, note, created_at, expires_at)
+     VALUES (?,?,?,?,1,?,?,?)
+     ON CONFLICT(code) DO UPDATE SET type = excluded.type, value = excluded.value, max_uses = excluded.max_uses,
+       note = excluded.note, expires_at = excluded.expires_at`,
+    [code, type, value, max, clean(b.note, 200), nowTs(), expires]);
+  if (original && original !== code) await runSql(env, `DELETE FROM promo_codes WHERE code = ?`, [original]);
+  await logChange(env, OPERATOR_LABEL, null, 'promo', original || '', code, 'dashboard');
+  return { ok: true, message: 'Saved ' + code + '.' };
+}
+
+/* ============================================================= CAMPAIGNS ==== */
+
+async function ndCampaigns(env, origin) {
+  const out = {};
+  const add = (k) => (out[k] = out[k] || { code: k, name: '', budget: 0, budgetKind: 'oneoff', arrived: 0, carts: 0, paid: 0, value: 0 });
+  (await all(env, `SELECT * FROM camp_links ORDER BY created_at DESC`)).forEach((c) => {
+    const r = add(c.door); r.name = c.name || ''; r.saved = true;
+    r.budget = Number(c.budget_cents) || 0; r.budgetKind = c.budget_kind === 'daily' ? 'daily' : 'oneoff';
+  });
+  (await all(env, `SELECT door AS d, COUNT(*) AS n FROM camp_visits WHERE door IS NOT NULL AND door <> '' GROUP BY door`))
+    .forEach((x) => { add(x.d).arrived = Number(x.n); });
+  (await all(env, `SELECT door AS d, COUNT(*) AS n FROM camp_carts WHERE door IS NOT NULL AND door <> '' GROUP BY door`))
+    .forEach((x) => { add(x.d).carts = Number(x.n); });
+  (await all(env, `SELECT door AS d, COUNT(*) AS n, COALESCE(SUM(CASE WHEN method = 'card' THEN amount_cents ELSE 0 END), 0) AS v
+                     FROM orders WHERE door IS NOT NULL AND door <> '' AND method <> 'test' GROUP BY door`))
+    .forEach((x) => { const r = add(x.d); r.paid = Number(x.n); r.value = Number(x.v); });
+  const rows = Object.values(out).sort((a, b) => (b.saved ? 1 : 0) - (a.saved ? 1 : 0) || b.value - a.value || b.arrived - a.arrived);
+  const drop = await all(env,
+    `SELECT * FROM camp_carts WHERE paid_ref IS NULL AND created_at < ? ORDER BY created_at DESC LIMIT 100`, [nowTs() - 1800]);
+  const linkOf = (r) => origin + '/?door=' + encodeURIComponent(r.code);
+  const inner =
+    '<div class="card hcard"><span style="display:flex;flex-direction:column;gap:4px"><h2 style="margin:0">Campaign links</h2>' +
+    '<span style="font-size:13px;font-weight:500">One link per ad, post, flyer or email. Each shows who came, who reached Pay, and who paid. ' +
+    'Anyone who arrives by the link is credited to it for 30 days, even if they look around first.</span></span>' +
+    '<div class="ntbl"><div class="in" style="min-width:820px"><div class="crow bud h"><span>Campaign</span><span>Visits</span><span>Started</span><span>Paid</span><span>Taken</span><span>Budget</span><span></span></div>' +
+    (rows.length ? rows.map((r) => '<div class="crow bud" data-link="' + esc(linkOf(r)) + '" data-code="' + esc(r.code) + '" data-edit="' +
+      esc(JSON.stringify({ code: r.code, name: r.name || r.code, budget: r.budget ? dollars(r.budget) : '', kind: r.budgetKind })) + '"><span style="display:flex;flex-direction:column;min-width:0">' +
+      '<b style="font-size:14px">' + esc(r.name || r.code) + '</b><span style="font-size:12px;font-weight:500;overflow-wrap:anywhere">' + esc(linkOf(r)) + '</span></span>' +
+      '<b>' + r.arrived + '</b><b>' + r.carts + '</b><b>' + r.paid + '</b><span class="nnext">' + esc(ndCents(r.value)) + '</span>' +
+      '<span style="font-size:13px;font-weight:600">' + (r.budget ? esc(ndCents(r.budget)) + (r.budgetKind === 'daily' ? ' a day' : ' one-off') : '\u2014') + '</span>' +
+      '<span class="flex" style="gap:4px"><button type="button" class="b sm" data-copy>Copy link</button><button type="button" class="b sm" data-qr>QR code</button><button type="button" class="b sm" data-budget>Budget</button></span></div>').join('')
+      : '<div style="font-size:13px;font-weight:600;padding:8px 0">No campaign links yet.</div>') + '</div></div>' +
+    '<div class="pcform" id="newc" hidden><div class="plabel">New campaign link</div><div class="fgrid">' +
+    '<label><span>Name (for you)</span><input id="nc-name" placeholder="Parramatta Park flyer"></label>' +
+    '<label><span>Code in the link</span><input id="nc-code" placeholder="parramatta-flyer"></label>' +
+    '<label><span>Budget ($)</span><input id="nc-budget" inputmode="decimal" placeholder="0"></label></div>' +
+    '<div class="plabel" style="margin-top:4px">The budget is</div><div class="pills" id="nc-kind">' +
+    '<button type="button" class="pill on" data-k="oneoff">One-off</button><button type="button" class="pill" data-k="daily">A day</button></div>' +
+    '<div class="flex" style="margin-top:6px"><button type="button" class="b save" id="nc-save">Save link</button><button type="button" class="b plain" id="nc-cancel">Cancel</button></div></div>' +
+    '<div><button type="button" class="b acc" id="nc-open">+ New campaign link</button></div></div>' +
+    '<div class="card tbl"><h2>Drop-offs</h2><p class="sub">Orders that reached Pay and were not paid within half an hour. The name is the first entrant on the order.</p>' +
+    '<table><tr><th>When</th><th>Name</th><th>People</th><th>Order</th><th>Campaign</th></tr>' +
+    (drop.length ? drop.map((x) => '<tr><td style="white-space:nowrap">' + esc(sydney(x.created_at, true)) + '</td><td>' + esc((x.fname || '') + ' ' + (x.lname || '')) +
+      '</td><td>' + esc(x.people) + '</td><td>' + esc(ndCents(x.amount_cents)) + '</td><td>' + esc(x.door || 'direct') + '</td></tr>').join('') :
+      '<tr><td colspan="5" class="muted">None.</td></tr>') + '</table></div>';
+  return ndShell('campaigns', 'Campaigns', inner, ndCampaignsScript);
+}
+
+function ndCampaignsScript() {
+  var kind = 'oneoff';
+  var setKind = function (k) { kind = k;
+    Array.prototype.forEach.call(document.querySelectorAll('#nc-kind .pill'), function (x) { x.classList.toggle('on', x.getAttribute('data-k') === k); }); };
+  Array.prototype.forEach.call(document.querySelectorAll('#nc-kind .pill'), function (b) { b.onclick = function () { setKind(b.getAttribute('data-k')); }; });
+  Array.prototype.forEach.call(document.querySelectorAll('[data-budget]'), function (b) {
+    b.onclick = function () {
+      var d = {}; try { d = JSON.parse(b.closest('[data-edit]').getAttribute('data-edit')); } catch (_) { d = {}; }
+      $('nc-name').value = d.name || ''; $('nc-code').value = d.code || ''; $('nc-code').setAttribute('data-typed', '1');
+      $('nc-budget').value = d.budget || ''; setKind(d.kind === 'daily' ? 'daily' : 'oneoff');
+      $('newc').hidden = false; $('nc-open').hidden = true; $('nc-budget').focus();
+    };
+  });
+  $('nc-open').onclick = function () { $('newc').hidden = false; this.hidden = true; $('nc-name').focus(); };
+  $('nc-cancel').onclick = function () { $('newc').hidden = true; $('nc-open').hidden = false; };
+  $('nc-name').oninput = function () {
+    if ($('nc-code').getAttribute('data-typed')) return;
+    $('nc-code').value = this.value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+  };
+  $('nc-code').oninput = function () { this.setAttribute('data-typed', '1'); };
+  $('nc-save').onclick = function () {
+    post('/dashboard/api/campaign-add', { name: $('nc-name').value, code: $('nc-code').value, budget: $('nc-budget').value, budget_kind: kind }).then(function (d) {
+      toast(d.ok ? d.message : d.error, !d.ok); if (d.ok) setTimeout(function () { location.reload(); }, 700); });
+  };
+  // QR codes are drawn in the browser, then saved as a PNG.
+  var lib = null;
+  var withLib = function (fn) {
+    if (window.qrcode) return fn();
+    if (lib) { lib.addEventListener('load', fn); return; }
+    lib = document.createElement('script');
+    lib.src = 'https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js';
+    lib.onload = fn; lib.onerror = function () { toast('Could not load the QR maker. Try again in a moment.', true); lib = null; };
+    document.head.appendChild(lib);
+  };
+  Array.prototype.forEach.call(document.querySelectorAll('.crow[data-link]'), function (row) {
+    var link = row.getAttribute('data-link'), code = row.getAttribute('data-code');
+    row.querySelector('[data-copy]').onclick = function () {
+      (navigator.clipboard ? navigator.clipboard.writeText(link) : Promise.reject()).then(function () { toast('Link copied.'); }, function () { prompt('Copy this link:', link); });
+    };
+    row.querySelector('[data-qr]').onclick = function () {
+      withLib(function () {
+        var q = window.qrcode(0, 'Q'); q.addData(link); q.make();
+        var n = q.getModuleCount(), cell = 20, pad = 2 * cell, size = n * cell + pad * 2;
+        var cv = document.createElement('canvas'); cv.width = size; cv.height = size;
+        var g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, size, size); g.fillStyle = '#000';
+        for (var r = 0; r < n; r++) for (var c = 0; c < n; c++) if (q.isDark(r, c)) g.fillRect(pad + c * cell, pad + r * cell, cell, cell);
+        var a = document.createElement('a'); a.href = cv.toDataURL('image/png'); a.download = 'qr-' + code + '.png';
+        document.body.appendChild(a); a.click(); a.remove();
+        toast('QR code saved as qr-' + code + '.png');
+      });
+    };
+  });
+}
+
+async function ndCampaignAdd(env, b) {
+  const code = ndDoorCode(b.code);
+  if (code.length < 2) return { ok: false, error: 'The code needs at least two letters or numbers.' };
+  const name = clean(b.name, 80) || code;
+  const budget = String(b.budget == null ? '' : b.budget).trim() === '' ? 0 : Number(b.budget);
+  if (!isFinite(budget) || budget < 0) return { ok: false, error: 'The budget is a dollar amount, or blank.' };
+  await runSql(env,
+    `INSERT INTO camp_links (door, name, budget_cents, budget_kind, created_at) VALUES (?,?,?,?,?)
+     ON CONFLICT(door) DO UPDATE SET name = excluded.name, budget_cents = excluded.budget_cents, budget_kind = excluded.budget_kind`,
+    [code, name, cents(budget), b.budget_kind === 'daily' ? 'daily' : 'oneoff', nowTs()]);
+  await logChange(env, OPERATOR_LABEL, null, 'campaign', '', code, 'dashboard');
+  return { ok: true, message: 'Saved. The link ends ?door=' + code + '.' };
+}
+
+/* ========================================================== BANK ACCOUNT ==== */
+/*
+ * 2026-12-01-a: the bank account screen, rebuilt on the tables an earlier
+ * build left in D1 (its code was lost when the Worker was replaced on 27 Oct):
+ *   ledger       one row per bank statement line. id is
+ *                "yyyy-mm-dd|cents|balance cents|description", so pasting the
+ *                same statement twice never doubles a line.
+ *   ledger_rules match_text -> grp. A new line whose description contains the
+ *                text (any case) gets that group. The longest match wins.
+ *   ledger_cats  group names kept even when no line uses them yet.
+ * Money in is positive, money out negative, as the bank shows it.
+ */
+
+async function bankSchema(env) {
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS ledger (id TEXT PRIMARY KEY, paid_on TEXT NOT NULL,
+    amount_cents INTEGER NOT NULL, description TEXT NOT NULL, balance_cents INTEGER, grp TEXT,
+    added_at INTEGER, note TEXT)`).run();
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS ledger_cats (name TEXT PRIMARY KEY, created_at INTEGER)`).run();
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS ledger_rules (match_text TEXT PRIMARY KEY, grp TEXT NOT NULL, created_at INTEGER)`).run();
+}
+
+// A dollar amount as the bank writes it: "+176.92", "-2,002.00", "(15.00)", "$1,583.00 DR".
+function bankCents(v) {
+  let s = String(v == null ? '' : v).trim();
+  if (!s) return null;
+  let neg = /^\(.*\)$/.test(s) || /\bDR\b/i.test(s) || /^-/.test(s.replace(/^\$/, '')) || /^\$?-/.test(s) || /-$/.test(s);
+  s = s.replace(/[()$,\s+]|DR|CR/gi, '').replace(/-/g, '');
+  if (!/^\d+(\.\d{1,2})?$/.test(s)) return null;
+  const c = Math.round(Number(s) * 100);
+  return neg ? -c : c;
+}
+function bankDate(v) {
+  const s = String(v || '').trim();
+  let m = s.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})$/);
+  if (m) {
+    const y = m[3].length === 2 ? '20' + m[3] : m[3];
+    return y + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2);
+  }
+  m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? m[1] + '-' + m[2] + '-' + m[3] : null;
+}
+// One line of a CSV (quotes allowed) or of a tab-separated paste from Excel.
+function bankSplit(line) {
+  if (line.indexOf('\t') !== -1) return line.split('\t').map((x) => x.trim());
+  const out = []; let cur = ''; let q = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (q) { if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; } else if (ch === '"') q = false; else cur += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === ',') { out.push(cur.trim()); cur = ''; }
+    else cur += ch;
+  }
+  out.push(cur.trim());
+  return out;
+}
+// CommBank's statement is date, amount, description, balance. Anything else
+// with a date, an amount and a description in it is read the same way.
+function bankParse(text) {
+  const rows = [], bad = [];
+  String(text || '').split(/\r?\n/).forEach((raw) => {
+    const line = raw.trim();
+    if (!line) return;
+    const f = bankSplit(line);
+    const di = f.findIndex((x) => bankDate(x));
+    if (di === -1) { if (/\d/.test(line)) bad.push(line); return; }   // a heading line has no numbers: skipped quietly
+    const rest = f.filter((_, i) => i !== di);
+    const nums = rest.map((x, i) => ({ i, c: bankCents(x) })).filter((x) => x.c !== null);
+    const words = rest.filter((x) => bankCents(x) === null && x !== '');
+    if (!nums.length || !words.length) { bad.push(line); return; }
+    rows.push({
+      paid_on: bankDate(f[di]),
+      amount: nums[0].c,
+      balance: nums.length > 1 ? nums[nums.length - 1].c : null,
+      description: words.join(' ').replace(/\s+/g, ' ').slice(0, 300),
+    });
+  });
+  return { rows, bad };
+}
+
+async function bankAdd(env, b) {
+  await bankSchema(env);
+  const p = bankParse(b.text);
+  if (!p.rows.length) return { ok: false, error: 'No bank lines found. Paste the statement with a date, amount and description on each line.' };
+  const rules = await all(env, `SELECT match_text, grp FROM ledger_rules ORDER BY LENGTH(match_text) DESC`);
+  let added = 0, skipped = 0;
+  for (const r of p.rows) {
+    const id = r.paid_on + '|' + r.amount + '|' + (r.balance == null ? '' : r.balance) + '|' + r.description;
+    const up = r.description.toUpperCase();
+    const rule = rules.filter((x) => up.indexOf(String(x.match_text).toUpperCase()) !== -1)[0];
+    // The same line can come back worded differently (CommBank's CSV writes
+    // "Shopify" where its PDF wrote "SHOPIFY"), so a line is already there when
+    // its date, amount and balance match. Without a balance, the wording decides.
+    const dup = r.balance == null
+      ? await one(env, `SELECT id FROM ledger WHERE paid_on = ? AND amount_cents = ? AND balance_cents IS NULL AND UPPER(description) = ?`, [r.paid_on, r.amount, up])
+      : await one(env, `SELECT id FROM ledger WHERE paid_on = ? AND amount_cents = ? AND balance_cents = ?`, [r.paid_on, r.amount, r.balance]);
+    if (dup) { skipped++; continue; }
+    const res = await runSql(env,
+      `INSERT OR IGNORE INTO ledger (id, paid_on, amount_cents, description, balance_cents, grp, added_at, note) VALUES (?,?,?,?,?,?,?,NULL)`,
+      [id, r.paid_on, r.amount, r.description, r.balance, rule ? rule.grp : null, nowTs()]);
+    if (res && res.meta && res.meta.changes) added++; else skipped++;
+  }
+  return { ok: true, message: added + ' added' + (skipped ? ', ' + skipped + ' already there' : '') + (p.bad.length ? ', ' + p.bad.length + ' lines not read' : '') + '.' };
+}
+
+async function bankSet(env, b) {
+  await bankSchema(env);
+  const id = String(b.id || '');
+  const row = await one(env, `SELECT id FROM ledger WHERE id = ?`, [id]);
+  if (!row) return { ok: false, error: 'Could not find that line.' };
+  if (b.grp !== undefined) {
+    const g = clean(b.grp, 60);
+    await runSql(env, `UPDATE ledger SET grp = ? WHERE id = ?`, [g || null, id]);
+    if (g) await runSql(env, `INSERT OR IGNORE INTO ledger_cats (name, created_at) VALUES (?,?)`, [g, nowTs()]);
+  }
+  if (b.note !== undefined) await runSql(env, `UPDATE ledger SET note = ? WHERE id = ?`, [clean(b.note, 300) || null, id]);
+  return { ok: true, message: 'Saved.' };
+}
+
+async function bankRule(env, b) {
+  await bankSchema(env);
+  const text = clean(b.match_text, 80).trim();
+  if (b.remove) { await runSql(env, `DELETE FROM ledger_rules WHERE match_text = ?`, [text]); return { ok: true, message: 'Rule removed.' }; }
+  const g = clean(b.grp, 60).trim();
+  if (text.length < 2 || !g) return { ok: false, error: 'A rule needs some words to look for and a group.' };
+  await runSql(env, `INSERT INTO ledger_rules (match_text, grp, created_at) VALUES (?,?,?)
+    ON CONFLICT(match_text) DO UPDATE SET grp = excluded.grp`, [text, g, nowTs()]);
+  await runSql(env, `INSERT OR IGNORE INTO ledger_cats (name, created_at) VALUES (?,?)`, [g, nowTs()]);
+  let n = 0;
+  if (b.apply) {
+    const res = await runSql(env, `UPDATE ledger SET grp = ? WHERE (grp IS NULL OR grp = '') AND UPPER(description) LIKE '%' || UPPER(?) || '%'`, [g, text]);
+    n = (res && res.meta && res.meta.changes) || 0;
+  }
+  return { ok: true, message: 'Rule saved.' + (b.apply ? ' ' + n + ' ungrouped line' + (n === 1 ? '' : 's') + ' put in ' + g + '.' : '') };
+}
+
+async function bankDelete(env, b) {
+  await bankSchema(env);
+  await runSql(env, `DELETE FROM ledger WHERE id = ?`, [String(b.id || '')]);
+  return { ok: true, message: 'Line deleted.' };
+}
+
+// ── RECONCILIATION ──────────────────────────────────────────────────────────
+// Two checks. (1) The statement against itself: every line's balance must be
+// the line before's balance plus its amount. A jump means a line is missing.
+// Opening + money in − money out must land on the bank's closing balance.
+// (2) Card sales in `orders` against the Shopify payouts that reached the
+// bank. These never match to the cent: Shopify keeps its fees and pays a few
+// days after the sale, so the gap is shown, not hidden.
+function bankChain(lines) {
+  const withBal = lines.filter((l) => l.balance_cents != null)
+    .map((l) => ({ id: l.id, d: l.paid_on, a: Number(l.amount_cents) || 0, b: Number(l.balance_cents), desc: l.description }));
+  const days = {};
+  withBal.forEach((l) => { (days[l.d] = days[l.d] || []).push(l); });
+  const order = []; let prev = null;
+  Object.keys(days).sort().forEach((d) => {
+    const left = days[d].slice();
+    while (left.length) {
+      let i = prev == null ? -1 : left.findIndex((l) => prev + l.a === l.b);
+      if (i === -1 && prev == null) {   // first day: start from the line no other line on that day leads to
+        i = left.findIndex((l) => !left.some((m) => m !== l && m.b + l.a === l.b));
+      }
+      if (i === -1) i = 0;
+      const l = left.splice(i, 1)[0];
+      order.push(l); prev = l.b;
+    }
+  });
+  const breaks = [];
+  for (let i = 1; i < order.length; i++) {
+    const want = order[i - 1].b + order[i].a;
+    if (want !== order[i].b) breaks.push({ after: order[i - 1], at: order[i], gap: order[i].b - want });
+  }
+  const first = order[0], last = order[order.length - 1];
+  return { order, breaks, opening: first ? first.b - first.a : null, closing: last ? last.b : null,
+    from: first ? first.d : null, to: last ? last.d : null };
+}
+
+async function bankRecon(env, lines, money, fmtDay) {
+  if (!lines.length) return '';
+  const ch = bankChain(lines);
+  const inBal = ch.order.filter((l) => l.a > 0).reduce((s, l) => s + l.a, 0);
+  const outBal = ch.order.filter((l) => l.a < 0).reduce((s, l) => s + l.a, 0);
+  const sums = ch.opening == null ? null : ch.opening + inBal + outBal;
+  const ok = sums != null && sums === ch.closing && !ch.breaks.length;
+  const r = (label, v, strong) => '<tr><td>' + (strong ? '<b>' + esc(label) + '</b>' : esc(label)) + '</td><td style="text-align:right;white-space:nowrap">' +
+    (strong ? '<b>' + esc(v) + '</b>' : esc(v)) + '</td></tr>';
+  let html = '<div class="card tbl"><h2>Reconciliation</h2>';
+  if (ch.opening == null) {
+    html += '<p class="muted">The lines have no balances, so the statement can\'t be checked against itself.</p>';
+  } else {
+    html += '<div style="font-weight:800;margin:4px 0 10px;color:' + (ok ? 'var(--good)' : 'var(--bad)') + '">' +
+      (ok ? '✓ The account reconciles. Every line follows from the one before, and nothing is missing.'
+          : '✗ The account does not reconcile. See below.') + '</div>' +
+      '<table>' +
+      r('Opening balance, ' + fmtDay(ch.from), money(ch.opening)) +
+      r('Money in', '+' + money(inBal)) +
+      r('Money out', money(outBal)) +
+      r('Works out to', money(sums), true) +
+      r('Bank says, ' + fmtDay(ch.to), money(ch.closing), true) +
+      (sums !== ch.closing ? r('Difference', money(ch.closing - sums), true) : '') +
+      '</table>';
+    if (ch.breaks.length) {
+      html += '<h3 style="margin:14px 0 6px">Missing lines</h3><table><tr><th>Between</th><th>And</th><th style="text-align:right">Missing amount</th></tr>' +
+        ch.breaks.map((x) => '<tr><td>' + esc(fmtDay(x.after.d)) + ' · ' + esc(x.after.desc) + '</td><td>' + esc(fmtDay(x.at.d)) + ' · ' + esc(x.at.desc) +
+          '</td><td style="text-align:right;font-weight:700">' + esc(money(x.gap)) + '</td></tr>').join('') + '</table>';
+    }
+  }
+  // Card sales against Shopify payouts, by month.
+  const tzMonth = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit' });
+  const orders = await all(env, `SELECT ordered_at, amount_cents FROM orders WHERE method = 'card'`);
+  const mon = {};
+  const add = (m, k, c) => { mon[m] = mon[m] || { sales: 0, paid: 0, n: 0 }; mon[m][k] += c; };
+  orders.forEach((o) => { const m = tzMonth.format(new Date(Number(o.ordered_at) * 1000)).slice(0, 7); add(m, 'sales', Number(o.amount_cents) || 0); mon[m].n++; });
+  const payouts = lines.filter((l) => /SHOPIFY/i.test(l.description) && Number(l.amount_cents) > 0);
+  payouts.forEach((l) => add(String(l.paid_on).slice(0, 7), 'paid', Number(l.amount_cents)));
+  const months = Object.keys(mon).sort();
+  if (months.length) {
+    const mName = (m) => new Date(m + '-15T00:00:00Z').toLocaleDateString('en-AU', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+    let tS = 0, tP = 0;
+    const lastPay = payouts.map((l) => l.paid_on).sort().pop();
+    html += '<h3 style="margin:18px 0 6px">Shopify sales against payouts</h3>' +
+      '<table><tr><th>Month</th><th style="text-align:right">Card sales</th><th style="text-align:right">Paid into the bank</th><th style="text-align:right">Difference</th></tr>' +
+      months.map((m) => {
+        tS += mon[m].sales; tP += mon[m].paid;
+        const d = mon[m].paid - mon[m].sales;
+        return '<tr><td>' + esc(mName(m)) + '</td><td style="text-align:right">' + esc(money(mon[m].sales)) + '</td><td style="text-align:right">' + esc(money(mon[m].paid)) +
+          '</td><td style="text-align:right;' + (d < 0 ? 'color:var(--bad)' : '') + '">' + esc(money(d)) + '</td></tr>';
+      }).join('') +
+      '<tr><td><b>Total</b></td><td style="text-align:right"><b>' + esc(money(tS)) + '</b></td><td style="text-align:right"><b>' + esc(money(tP)) +
+      '</b></td><td style="text-align:right;font-weight:800;' + (tP - tS < 0 ? 'color:var(--bad)' : '') + '"><b>' + esc(money(tP - tS)) + '</b></td></tr></table>' +
+      '<p style="font-size:13px;font-weight:500;margin:8px 0 0">Card sales are the paid orders in the system, before refunds. Shopify keeps its fees and pays a few days after the sale, ' +
+      'so payouts always run a little behind' + (lastPay ? ': the last payout here is ' + esc(fmtDay(lastPay)) + ', and sales after that haven\'t been paid yet' : '') +
+      '. Free entries are not counted.</p>';
+  }
+  return html + '</div>';
+}
+
+async function ndBank(env) {
+  await bankSchema(env);
+  const lines = await all(env, `SELECT * FROM ledger ORDER BY paid_on DESC, added_at DESC, id DESC`);
+  const rules = await all(env, `SELECT match_text, grp FROM ledger_rules ORDER BY match_text`);
+  const cats = await all(env, `SELECT name FROM ledger_cats UNION SELECT grp FROM ledger WHERE grp IS NOT NULL AND grp <> '' ORDER BY 1`);
+  const groups = cats.map((c) => c.name);
+  let inC = 0, outC = 0; const byG = {};
+  lines.forEach((l) => {
+    const a = Number(l.amount_cents) || 0;
+    if (a >= 0) inC += a; else outC += a;
+    const g = l.grp || 'Not grouped';
+    byG[g] = byG[g] || { inC: 0, outC: 0, n: 0 };
+    if (a >= 0) byG[g].inC += a; else byG[g].outC += a;
+    byG[g].n++;
+  });
+  const latest = lines.filter((l) => l.balance_cents != null)[0];
+  const money = (c) => (c < 0 ? '−' : '') + ndCents(Math.abs(c));
+  const kpi = (label, value, note) => '<div class="skpi"><small>' + esc(label) + '</small><b>' + esc(value) + '</b><span>' + esc(note) + '</span></div>';
+  const fmtDay = (iso) => { const d = new Date(iso + 'T12:00:00Z'); return isNaN(d) ? iso : d.toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }); };
+  const recon = await bankRecon(env, lines, money, fmtDay);
+  const inner =
+    '<div class="skpis">' +
+    kpi('Money out', money(outC), 'payments from the account') +
+    kpi('Money in', money(inC), 'credits to the account') +
+    kpi('Balance', latest ? money(Number(latest.balance_cents)) : '—', latest ? 'at ' + fmtDay(latest.paid_on) : 'no balance on the statement') + '</div>' +
+    recon +
+    '<div class="card tbl"><h2>By group</h2><table><tr><th>Group</th><th>Lines</th><th style="text-align:right">Out</th><th style="text-align:right">In</th></tr>' +
+    Object.keys(byG).sort().map((g) => '<tr><td>' + esc(g) + '</td><td>' + byG[g].n + '</td><td style="text-align:right;color:var(--bad)">' +
+      (byG[g].outC ? esc(money(byG[g].outC)) : '') + '</td><td style="text-align:right">' + (byG[g].inC ? esc(money(byG[g].inC)) : '') + '</td></tr>').join('') +
+    (lines.length ? '' : '<tr><td colspan="4" class="muted">No bank lines yet.</td></tr>') + '</table></div>' +
+    '<div class="card" style="display:flex;flex-direction:column;gap:10px"><div class="flex" style="justify-content:space-between;align-items:center"><h2 style="margin:0">Bank lines</h2>' +
+    '<span class="pills" id="bf"><button type="button" class="pill on" data-f="all">All</button><button type="button" class="pill" data-f="out">Money out</button>' +
+    '<button type="button" class="pill" data-f="in">Money in</button></span></div>' +
+    '<div class="tbl"><table id="bl"><tr><th>Date</th><th>Description</th><th style="text-align:right">Amount</th><th style="text-align:right">Balance</th><th>Group</th><th>Note</th><th></th></tr>' +
+    lines.map((l) => {
+      const a = Number(l.amount_cents) || 0;
+      return '<tr data-id="' + esc(l.id) + '" data-dir="' + (a < 0 ? 'out' : 'in') + '"><td style="white-space:nowrap">' + esc(fmtDay(l.paid_on)) + '</td>' +
+        '<td style="min-width:200px">' + esc(l.description) + '</td>' +
+        '<td style="text-align:right;white-space:nowrap;font-weight:700;' + (a < 0 ? 'color:var(--bad)' : '') + '">' + esc(money(a)) + '</td>' +
+        '<td style="text-align:right;white-space:nowrap">' + (l.balance_cents == null ? '' : esc(money(Number(l.balance_cents)))) + '</td>' +
+        '<td><button type="button" class="pill" data-grp>' + esc(l.grp || 'Choose') + '</button></td>' +
+        '<td style="min-width:180px"><input data-note value="' + esc(l.note || '') + '" placeholder="Add a note"></td>' +
+        '<td><button type="button" class="b sm" data-del title="Delete this line">×</button></td></tr>';
+    }).join('') + '</table></div>' +
+    '<div class="pcform" id="gp" hidden><div class="plabel">Group for <span id="gp-what"></span></div><div class="pills" id="gp-list">' +
+    groups.map((g) => '<button type="button" class="pill" data-g="' + esc(g) + '">' + esc(g) + '</button>').join('') + '</div>' +
+    '<div class="fgrid"><label><span>Or a new group</span><input id="gp-new" placeholder="e.g. Medals"></label></div>' +
+    '<div class="flex"><button type="button" class="b go" id="gp-save">Save group</button><button type="button" class="b" id="gp-clear">No group</button>' +
+    '<button type="button" class="b plain" id="gp-cancel">Cancel</button></div></div></div>' +
+    '<div class="card" style="display:flex;flex-direction:column;gap:10px"><h2 style="margin:0">Add bank lines</h2>' +
+    '<span style="font-size:13px;font-weight:500">Paste the bank statement straight in: a CommBank CSV, or rows copied from Excel. Each line needs a date, the amount ' +
+    '(minus for money out) and the description; the balance is read if it is there. Lines already added are skipped, so pasting the same statement twice is safe.</span>' +
+    '<textarea id="bk-text" placeholder="27/08/2026,&quot;+176.92&quot;,&quot;Direct Credit 158824 SHOPIFY&quot;,&quot;+513.34&quot;"></textarea>' +
+    '<div><button type="button" class="b go" id="bk-add">Add lines</button></div></div>' +
+    '<div class="card" style="display:flex;flex-direction:column;gap:6px"><h2 style="margin:0">Rules</h2>' +
+    '<span style="font-size:13px;font-weight:500">A new line whose description contains the words goes straight into the group.</span>' +
+    rules.map((r) => '<div class="lrow"><span><b>' + esc(r.match_text) + '</b> → ' + esc(r.grp) + '</span>' +
+      '<button type="button" class="b sm" data-act="/dashboard/api/bank-rule" data-body=\'' + esc(JSON.stringify({ match_text: r.match_text, remove: 1 })) + '\' data-confirm="Remove this rule? Lines already grouped stay as they are.">Remove</button></div>').join('') +
+    '<div class="fgrid" style="margin-top:6px"><label><span>Words to look for</span><input id="ru-text" placeholder="TAXIBOX"></label>' +
+    '<label><span>Group</span><input id="ru-grp" placeholder="Storage"></label></div>' +
+    '<div><button type="button" class="b go" id="ru-add">Save rule</button></div></div>';
+  return ndShell('bank', 'Bank account', inner, ndBankScript);
+}
+
+function ndBankScript() {
+  Array.prototype.forEach.call(document.querySelectorAll('#bf .pill'), function (b) {
+    b.onclick = function () {
+      Array.prototype.forEach.call(document.querySelectorAll('#bf .pill'), function (x) { x.classList.toggle('on', x === b); });
+      var f = b.getAttribute('data-f');
+      Array.prototype.forEach.call(document.querySelectorAll('#bl tr[data-id]'), function (r) {
+        r.style.display = (f === 'all' || r.getAttribute('data-dir') === f) ? '' : 'none';
+      });
+    };
+  });
+  var rowOf = function (el) { return el.closest('tr[data-id]'); };
+  Array.prototype.forEach.call(document.querySelectorAll('[data-note]'), function (inp) {
+    var was = inp.value;
+    inp.onchange = function () {
+      post('/dashboard/api/bank-set', { id: rowOf(inp).getAttribute('data-id'), note: inp.value }).then(function (d) {
+        toast(d.ok ? 'Note saved.' : (d.error || 'That did not save.'), !d.ok); if (d.ok) was = inp.value; else inp.value = was;
+      });
+    };
+  });
+  Array.prototype.forEach.call(document.querySelectorAll('[data-del]'), function (b) {
+    b.onclick = function () {
+      var r = rowOf(b);
+      if (!confirm('Delete this bank line? It comes back if you paste the same statement again.')) return;
+      post('/dashboard/api/bank-del', { id: r.getAttribute('data-id') }).then(function (d) {
+        toast(d.ok ? d.message : d.error, !d.ok); if (d.ok) r.remove();
+      });
+    };
+  });
+  var cur = null, pick = '';
+  var close = function () { $('gp').hidden = true; cur = null; };
+  Array.prototype.forEach.call(document.querySelectorAll('[data-grp]'), function (b) {
+    b.onclick = function () {
+      cur = rowOf(b); pick = '';
+      $('gp-what').textContent = cur.children[1].textContent.slice(0, 60);
+      $('gp-new').value = '';
+      Array.prototype.forEach.call(document.querySelectorAll('#gp-list .pill'), function (x) { x.classList.toggle('on', x.getAttribute('data-g') === b.textContent); });
+      $('gp').hidden = false; $('gp').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    };
+  });
+  Array.prototype.forEach.call(document.querySelectorAll('#gp-list .pill'), function (b) {
+    b.onclick = function () {
+      pick = b.getAttribute('data-g'); $('gp-new').value = '';
+      Array.prototype.forEach.call(document.querySelectorAll('#gp-list .pill'), function (x) { x.classList.toggle('on', x === b); });
+    };
+  });
+  var save = function (g) {
+    if (!cur) return;
+    post('/dashboard/api/bank-set', { id: cur.getAttribute('data-id'), grp: g }).then(function (d) {
+      toast(d.ok ? 'Group saved.' : (d.error || 'That did not save.'), !d.ok); if (d.ok) setTimeout(function () { location.reload(); }, 600);
+    });
+  };
+  $('gp-save').onclick = function () { var g = $('gp-new').value.trim() || pick; if (!g) { toast('Pick a group or type a new one.', true); return; } save(g); };
+  $('gp-clear').onclick = function () { save(''); };
+  $('gp-cancel').onclick = close;
+  $('bk-add').onclick = function () {
+    var btn = this; btn.disabled = true;
+    post('/dashboard/api/bank-add', { text: $('bk-text').value }).then(function (d) {
+      btn.disabled = false; toast(d.ok ? d.message : d.error, !d.ok); if (d.ok) setTimeout(function () { location.reload(); }, 1200);
+    });
+  };
+  $('ru-add').onclick = function () {
+    var t = $('ru-text').value.trim(), g = $('ru-grp').value.trim();
+    var apply = confirm('Also put lines already in the list that have no group and contain "' + t + '" into ' + g + '?');
+    post('/dashboard/api/bank-rule', { match_text: t, grp: g, apply: apply ? 1 : 0 }).then(function (d) {
+      toast(d.ok ? d.message : d.error, !d.ok); if (d.ok) setTimeout(function () { location.reload(); }, 900);
+    });
+  };
+}
+
+/* ============================================================== SETTINGS ==== */
+
+async function ndSettings(env, origin) {
+  const token = env.EXPORT_TOKEN || 'gina-bobina-ginabina';
+  const base = origin + '/api/export?token=' + encodeURIComponent(token);
+  const link = (label, url, note) => '<div class="lrow" style="flex-direction:column;align-items:stretch"><b>' + esc(label) + '</b>' +
+    '<span style="font-size:12.5px;font-weight:500">' + esc(note) + '</span><input readonly value="' + esc(url) + '" onclick="this.select()"></div>';
+  const inner =
+    '<div class="card" style="display:flex;flex-direction:column;gap:4px"><h2 style="margin:0">Spreadsheet links</h2>' +
+    '<span style="font-size:13px;font-weight:500">For Excel (Data › From Web) or Google Sheets. Anyone holding one of these links can read the entries, so keep them inside the race office.</span>' +
+    link('Start list', base, 'Every entry in every race, by race number, with email and mobile.') +
+    link('Start list without contact details', base + '&pii=0', 'For volunteers and the timer.') +
+    link('Orders', base + '&view=orders', 'One row per order, with the money.') + '</div>' +
+    '';
+  return ndShell('settings', 'Settings', inner);
+}
+
+/* ================================================================ ROUTER ==== */
+
+async function ndRoute(request, env, url, path, origin) {
+  if (path === '/dashboard/classic') return html(pageDashboard());
+
+  if (path === '/dashboard/login' && request.method === 'POST') {
+    let b = {};
+    try { b = await request.json(); } catch (_) { b = {}; }
+    if (!sameSecret(clean(b.password, 80), ndPassword(env))) return json({ ok: false, error: 'That password did not work.' });
+    const r = json({ ok: true });
+    r.headers.append('set-cookie', ND.cookie + '=' + await ndCookieValue(env) + '; Path=/dashboard; Max-Age=' + (ND.days * 86400) + '; HttpOnly; Secure; SameSite=Lax');
+    return r;
+  }
+  if (path === '/dashboard/logout') {
+    const r = new Response('', { status: 302, headers: { location: '/dashboard' } });
+    r.headers.append('set-cookie', ND.cookie + '=; Path=/dashboard; Max-Age=0; HttpOnly; Secure; SameSite=Lax');
+    return r;
+  }
+  if (!(await ndAuthed(request, env))) {
+    if (path.startsWith('/dashboard/api/')) return json({ ok: false, error: 'Your sign-in has expired. Reload the page and sign in again.' }, 401);
+    return html(ndLogin(''));
+  }
+  if (!env.DB) return html(ndLogin('The D1 binding DB is missing on the Worker.'));
+  await ndSchema(env);
+
+  if (path.startsWith('/dashboard/api/')) {
+    const op = path.slice('/dashboard/api/'.length);
+    try {
+      if (op === 'download') return await ndDownload(env, url);
+      if (request.method !== 'POST') return json({ ok: false, error: 'Unknown request.' }, 404);
+      let b = {};
+      try { b = await request.json(); } catch (_) { b = {}; }
+      switch (op) {
+        case 'export-rows': {
+          const race = clean(b.race, 4).toUpperCase();
+          if (!raceFor(race)) return json({ ok: false, error: 'No such race.' });
+          const out = await exportRows(env, new URL('https://x/?include_test=1&view=startlist&race=' + race));
+          return json({ ok: true, columns: out.header, rows: out.rows });
+        }
+        case 'entry-save': return json(await ndEntrySave(env, b));
+        case 'list-rows': {
+          const race = clean(b.race, 4).toUpperCase();
+          const d = await ndListData(env, clean(b.what, 20), raceFor(race) ? race : '');
+          if (!d) return json({ ok: false, error: 'Unknown list.' });
+          return json({ ok: true, columns: d.header, rows: d.rows });
+        }
+        case 'withdraw': return json(await dashWithdraw(env, { ref: String(Number(b.sid) || -1) }));
+        case 'move-race': return json(await ndMoveRace(env, b));
+        case 'bib-config': return json(await ndBibConfig(env, b));
+        case 'bib-run': return json(await dashBibRun(env, b.race, b.run));
+        case 'bib-renumber': return json(await dashBibRenumber(env, b.race));
+        case 'bib-clear': return json(await dashBibClear(env, b.race));
+        case 'pricing': return json(await ndPricingSave(env, b));
+        case 'promo-save': return json(await ndPromoSave(env, b));
+        case 'promo-on': {
+          await runSql(env, `UPDATE promo_codes SET active = ? WHERE code = ?`, [Number(b.on) === 1 ? 1 : 0, clean(b.code, 40).toUpperCase()]);
+          return json({ ok: true, message: Number(b.on) === 1 ? 'Switched on.' : 'Switched off.' });
+        }
+        case 'promo-del': {
+          const code = clean(b.code, 40).toUpperCase();
+          await runSql(env, `DELETE FROM promo_codes WHERE code = ?`, [code]);
+          await logChange(env, OPERATOR_LABEL, null, 'promo', code, '', 'deleted');
+          return json({ ok: true, message: 'Deleted ' + code + '.' });
+        }
+        case 'campaign-add': return json(await ndCampaignAdd(env, b));
+        case 'bank-add': return json(await bankAdd(env, b));
+        case 'bank-set': return json(await bankSet(env, b));
+        case 'bank-rule': return json(await bankRule(env, b));
+        case 'bank-del': return json(await bankDelete(env, b));
+        default: return json({ ok: false, error: 'Unknown request.' }, 404);
+      }
+    } catch (err) {
+      return json({ ok: false, error: String((err && err.message) || err) }, 500);
+    }
+  }
+
+  const tab = path === '/dashboard' ? 'season' : path.slice('/dashboard/'.length);
+  switch (tab) {
+    case 'season': return html(await ndSeason(env));
+    case 'entries': return html(await ndEntries(env));
+    case 'numbers': return html(await ndNumbers(env));
+    case 'pricing': return html(await ndPricing(env));
+    case 'discounts': return html(await ndDiscounts(env));
+    case 'campaigns': return html(await ndCampaigns(env, origin));
+    case 'settings': return html(await ndSettings(env, origin));
+    case 'bank': return html(await ndBank(env));
+    default: return new Response('', { status: 302, headers: { location: '/dashboard' } });
+  }
+}
+
+
+const RUN21_BASE = {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/\/+$/, '') || '/';
+    const origin = url.origin;
+
+    // ---- API ----
+    if (path.startsWith('/api/')) {
+      try {
+        if (path === '/api/health') {
+          const wurl = String(env.WEBHOOK_URL || '');
+          return json({
+            ok: true, event: EVENT.code, worker: 'run21syd',
+            // If this does not say the build you just pasted, the paste did not
+            // go live and nothing else on this page is worth reading.
+            build: BASE_BUILD,
+            races: RACE_CODES.length,
+            testPayments: TEST_PAYMENTS,
+            pricingBand: bandNow(await getPricing(env)),
+            sydneyToday: sydneyToday(),
+            webhookUrl: !!wurl,
+            webhookUrlTail: wurl ? wurl.slice(-10) : '',
+            webhookUrlEndsInExec: wurl.slice(-5) === '/exec',
+            webhookToken: !!env.WEBHOOK_TOKEN,
+            webhookTokenShape: tokenShape(env.WEBHOOK_TOKEN),
+            // The one that matters: does the receiver actually accept us?
+            receiverHandshake: await handshake(env),
+            kv: !!env.KV,
+            // D1 is the one binding that takes the whole build down and it was
+            // not reported here until now. receiverHandshake covers it by
+            // accident; this says it outright.
+            db: !!env.DB,
+            // No email is collected on this build. Stated here so nobody spends
+            // an afternoon looking for the field.
+            collectsEmail: false,
+            collectsPhone: false,
+            shopifyStore: !!env.SHOPIFY_STORE,
+            shopifyClientId: !!env.SHOPIFY_CLIENT_ID,
+            shopifyClientSecret: !!env.SHOPIFY_CLIENT_SECRET,
+          });
+        }
+
+        if (path === '/api/export') {
+          const tokenOk = sameSecret(url.searchParams.get('token'), env.EXPORT_TOKEN || 'gina-bobina-ginabina');
+          const sessOk = await sessionOk(env, url.searchParams.get('s'));
+          if (!tokenOk && !sessOk) return new Response('unauthorised', { status: 401 });
+          // 2026-11-09-b: the My Lappy timer's pull, one race at a time
+          if (clean(url.searchParams.get('view'), 20) === 'timer') return json(await timerRows(env, url));
+          const out = await exportRows(env, url);
+          if (clean(url.searchParams.get('format'), 10) === 'json') {
+            return json({ ok: true, columns: out.header,
+              rows: out.rows.map((r) => { const o = {}; out.header.forEach((h, i) => { o[h] = r[i]; }); return o; }) });
+          }
+          return new Response(toCsv(out.header, out.rows), {
+            headers: {
+              'content-type': 'text/csv; charset=utf-8',
+              'content-disposition': 'attachment; filename="' + out.name + '.csv"',
+              'cache-control': 'no-store',
+            },
+          });
+        }
+
+        if (path === '/api/config') return json(publicConfig(await getPricing(env)));
+        if (path === '/api/lookup') {
+          const q = clean(url.searchParams.get('q'));
+          if (!q) return json({ ok: false, error: 'Type a name.' });
+          return json(await receiverGet(env, 'q=' + encodeURIComponent(q)));
+        }
+
+        if (path === '/api/validate-code' && request.method === 'POST') {
+          const b = await request.json();
+          const code = clean(b.code, 40);
+          if (!code) return json({ ok: false, error: 'Type a code.' });
+          const v = await receiver(env, { action: 'validate-code', code });
+          if (v && v.ok) return json(v);
+          const why = {
+            not_found: 'That promo code is not one of ours.',
+            inactive: 'That promo code is switched off.',
+            expired: 'That promo code has expired.',
+            exhausted: 'That promo code has been used up.',
+          };
+          return json({ ok: false, error: why[(v && v.reason) || ''] || 'That code did not work.' });
+        }
+
+        if (path === '/api/checkout' && request.method === 'POST') {
+          const b = await request.json();
+          return json(await checkout(env, b, origin, ndDoorCode(ndCookie(request, ND.door))));
+        }
+
+        // ---- Manage my registration ----
+        // No session, no password. The emailed token is the whole credential
+        // and the receiver is what checks it.
+        if (path === '/api/manage/request' && request.method === 'POST') {
+          const b = await request.json();
+          return json(await receiver(env, { action: 'manage-request', identifier: clean(b.identifier, 120) }));
+        }
+        // THE MANAGE LINK TRAVELS AS 'link', NEVER AS 'token'. 'token' is the
+        // Worker's credential with the receiver and anything else using that
+        // name overwrites it — see the note on receiver().
+        if (path === '/api/manage/load' && request.method === 'POST') {
+          const b = await request.json();
+          return json(await receiver(env, { action: 'manage-load', link: clean(b.token, 64) }));
+        }
+        if (path === '/api/manage/change' && request.method === 'POST') {
+          const b = await request.json();
+          return json(await receiver(env, {
+            action: 'manage-change', link: clean(b.token, 64),
+            race: clean(b.race, 4), bib: clean(b.bib, 12),
+            wave: clean(b.wave, 10), raceId: clean(b.raceId, 4),
+          }));
+        }
+
+        // ---- Shopify ----
+        // The webhook is the only route Shopify itself calls and it must NEVER
+        // be behind anything. It authenticates itself with the HMAC.
+        if (path === '/api/shopify/webhook' && request.method === 'POST')
+          return shopifyWebhook(env, request);
+
+        // DELETE THESE FIVE BEFORE GO-LIVE.
+        if (path === '/api/shopify/diag') return json(await shopifyDiag(env));
+        if (path === '/api/shopify/setup') return json(await shopifySetup(env, origin));
+
+        // The last ten times Shopify called the webhook, and what happened.
+        // Empty means Shopify has not called at all.
+        if (path === '/api/shopify/lastwebhook') {
+          let list = [];
+          try {
+            const raw = env.KV ? await env.KV.get('webhook_trace') : null;
+            if (raw) list = JSON.parse(raw);
+          } catch (_) { /* an empty trace is an answer too */ }
+          return json({ ok: true, count: list.length, hits: list,
+            note: list.length ? 'Newest first.'
+                              : 'Shopify has not called this webhook since the trace was added. ' +
+                                'If an order has been paid since then, check its financial_status on ' +
+                                '/api/shopify/orders — a payment sitting at pending never fires orders/paid.' });
+        }
+
+        // The last twenty orders Shopify has, with their payment status.
+        if (path === '/api/shopify/orders') return json(await shopifyOrders(env));
+
+        // Put a paid order through by hand: /api/shopify/replay?order=1002
+        if (path === '/api/shopify/replay') return json(await shopifyReplay(env, url.searchParams.get('order')));
+
+        // ---- Dashboard sign-in ----
+        if (path === '/api/auth/password' && request.method === 'POST') {
+          const b = await request.json();
+          return json(await authPassword(env, b.password));
+        }
+
+        // ---- Dashboard ----
+        if (path === '/api/dash' && request.method === 'POST') {
+          const b = await request.json();
+          if (!(await sessionOk(env, b.session)))
+            return json({ ok: false, error: 'Your sign-in has expired. Sign in again.' }, 401);
+
+          // Pricing lives in KV, not the Sheet, so it is answered here.
+          if (b.action === 'pricing-get') {
+            const p = await getPricing(env);
+            return json({ ok: true, pricing: p, band: bandNow(p) });
+          }
+          if (b.action === 'pricing-set') {
+            if (!env.KV) return json({ ok: false, error: 'The KV binding is missing on the Worker.' });
+            await env.KV.put('pricing', JSON.stringify(b.pricing || {}));
+            await receiver(env, { action: 'dash-log', logAction: 'pricing-set',
+                                  detail: JSON.stringify(b.pricing || {}) });
+            return json({ ok: true });
+          }
+
+          if (DASH_ACTIONS.indexOf(b.action) === -1)
+            return json({ ok: false, error: 'Unknown action: ' + b.action });
+          return json(await receiver(env, b));
+        }
+
+        return json({ ok: false, error: 'Unknown endpoint.' }, 404);
+      } catch (err) {
+        return json({ ok: false, error: String((err && err.message) || err) }, 500);
+      }
+    }
+
+    // ---- Pages ----
+    if (path === '/') return ndEnterPage(request, env, url, ctx);   // 009: notes campaign visits
+    if (path === '/lookup') return html(pageLookup());
+
+    if (path === '/embed/lookup') {
+      const r = html(pageLookupEmbed());
+      if (EMBED_ALLOW.length)
+        r.headers.set('content-security-policy', 'frame-ancestors ' + EMBED_ALLOW.join(' '));
+      return r;
+    }
+
+    if (path === '/manage') return html(pageManage(url.searchParams.get('t') || '', false));
+
+    // The embeddable manage widget. Same code, page furniture off. The link in
+    // the confirmation email still points at the Worker's own /manage — change
+    // CONFIG.SITE in the RECEIVER if you would rather it landed on Shopify.
+    if (path === '/embed/manage') {
+      const r = html(pageManage(url.searchParams.get('t') || '', true));
+      if (EMBED_ALLOW.length)
+        r.headers.set('content-security-policy', 'frame-ancestors ' + EMBED_ALLOW.join(' '));
+      return r;
+    }
+
+    if (path === '/thanks') return html(pageThanks(
+      url.searchParams.get('ref') || '',
+      url.searchParams.get('mode') || ''
+    ));
+    // 009: the new dashboard. The old one is at /dashboard/classic.
+    if (path === '/dashboard' || path.startsWith('/dashboard/')) return ndRoute(request, env, url, path, origin);
+
+    return new Response('Not found', { status: 404 });
+  },
 };
 
-const DISTANCES = {
-  '6KM': {
-    label: '6KM', price: 50, start: '10:00am', startPlace: 'Hopetoun Park, Bulli Tops',
+
+/* ===========================================================================
+ * 017 · ILLAWARRA ESCARPMENT TRAVERSE — the demo layer on top of RUN21SYD
+ * ===========================================================================
+ * Everything above this line is the RUN21SYD (009) Worker with this event's
+ * settings: one race (R1, Saturday 30 October 2027), two distances (19 and 6),
+ * one wave each, no Shopify (TEST_PAYMENTS true). Its dashboard — Season,
+ * Entries, Numbers, Pricing, Discounts, Bank account, Campaigns, Settings — is
+ * used exactly as it is, on the same tables (orders, entries, starts,
+ * race_config, promo_codes, changelog, ...) in the illawarra-demo D1.
+ *
+ * Below: the public pages in the Traverse's own look (Sign up, Lookup,
+ * Results, a runner's page), the confirmation email, the Race 1 copy, and the
+ * front door that sends everything else to the RUN21SYD router.
+ *
+ * Switched off: Shopify (checkout, webhook, diagnostics), Manage my
+ * registration, the embeds, /thanks and the classic dashboard.
+ * ======================================================================== */
+
+const IL = {
+  name: 'Illawarra Escarpment Traverse', year: '2027',
+  dateLong: 'Saturday 30 October 2027', dateShort: 'Saturday 30 October',
+  place: 'Illawarra, NSW', sender: 'Shane at 364.digital <shane@364.digital>',
+};
+const IL_ASSET = 'https://illawarraescarpmenttraverse.au/wp-content/uploads/';
+const IL_IMG = {
+  logo: '/logo.png',
+  logoWebp: IL_ASSET + '2026/05/logo-1.webp',
+  hero: IL_ASSET + '2026/06/TrailCrew-02.png',
+  c6: IL_ASSET + '2026/06/5-1024x768.webp',
+  c19: IL_ASSET + '2026/06/6-1024x768.webp',
+};
+// Keyed by the RUN21SYD distance id ('19', '6'), which is what entries and starts hold.
+const IL_DIST = {
+  '6': {
+    label: '6KM', start: '10:00am', wave: '10:00', startPlace: 'Hopetoun Park, Bulli Tops',
     cutoff: '2 hours', gain: '~100m', level: 'Moderate', tag: 'Perfect for all levels',
     blurb: 'A stunning shorter course with rolling trails, coastal lookouts, and a rewarding finish.',
-    terrain: 'Single track, fire trails, coastal paths',
-    gear: ['1 litre of water', 'Snake bandage (7.5cm × 2.3m)', 'Space blanket'],
-    img: IMG.c6,
+    gear: ['1 litre of water', 'Snake bandage (7.5cm × 2.3m)', 'Space blanket'], img: IL_IMG.c6,
   },
-  '19KM': {
-    label: '19KM', price: 100, start: '7:00am', startPlace: 'Stanwell Park Beach Reserve',
+  '19': {
+    label: '19KM', start: '7:00am', wave: '07:00', startPlace: 'Stanwell Park Beach Reserve',
     cutoff: '5 hours', gain: '~700m', level: 'Hard', tag: 'Built for adventure',
     blurb: 'A challenging climb through escarpment trails, forests, and ridgelines with unbeatable views.',
-    terrain: 'Technical trails, ridgelines, rocky sections',
-    gear: ['1 litre of water', 'Mobile phone', 'Two portions of food', 'Snake bandage (7.5cm × 2.3m)', 'Space blanket'],
-    img: IMG.c19,
+    gear: ['1 litre of water', 'Mobile phone', 'Two portions of food', 'Snake bandage (7.5cm × 2.3m)', 'Space blanket'], img: IL_IMG.c19,
   },
 };
-const DIST_ORDER = ['19KM', '6KM'];
-const MAP_FROM_R1 = { '21KM': '19KM', '10KM': '6KM', '5KM': '6KM' };
-
-const AGE_GROUPS = ['10-19', '20-29', '30-39', '40-49', '50-59', '60-69', '70-79', '80+'];
-const GENDERS = { M: 'Male', F: 'Female', X: 'X' };
-const FIRST_NEW_BIB = 1158;
-
-// Phone: the country code sits inside the number box. Short labels so the closed
-// control leaves room for the number on a phone. Saved in full E.164 form.
-const COUNTRIES = [
+const IL_ORDER = ['19', '6'];
+const IL_FROM_R1 = { '21': '19', '10': '6', '5': '6' };
+const IL_COUNTRIES = [
   ['AU', '61'], ['NZ', '64'], ['UK', '44'], ['US', '1'], ['CA', '1'], ['IE', '353'], ['ZA', '27'],
   ['SG', '65'], ['HK', '852'], ['IN', '91'], ['CN', '86'], ['JP', '81'], ['KR', '82'], ['PH', '63'],
   ['ID', '62'], ['MY', '60'], ['TH', '66'], ['VN', '84'], ['FR', '33'], ['DE', '49'], ['IT', '39'],
   ['ES', '34'], ['NL', '31'], ['BR', '55'], ['MX', '52'], ['FJ', '679'], ['WS', '685'], ['TO', '676'],
 ];
-
-// Scrambled surnames for the Race 1 runners: chosen by bib so they never change between visits.
-const SURNAMES = [
+const IL_SURNAMES = [
   'Harper', 'Whitlock', 'Delaney', 'Moreton', 'Calloway', 'Ashby', 'Brennan', 'Carrington', 'Dalton', 'Ellery',
   'Fairbairn', 'Garnett', 'Hollis', 'Iredale', 'Jarvis', 'Kendrick', 'Langford', 'Mercer', 'Norland', 'Oakes',
   'Pemberton', 'Quinlan', 'Radford', 'Sherwood', 'Tolland', 'Upton', 'Vance', 'Wakefield', 'Yardley', 'Ainslie',
@@ -127,153 +5809,97 @@ const SURNAMES = [
   'Northcott', 'Pryce', 'Rutherford', 'Sinclair', 'Talbot', 'Underwood', 'Westbrook', 'Bramley', 'Colville', 'Darby',
 ];
 
-// ------------------------------------------------------------------ ROUTER
-export default {
-  async fetch(request, env, ctx) {
-    const url = new URL(request.url);
-    const p = url.pathname.replace(/\/+$/, '') || '/';
-    try {
-      await ensureReady(env);
-      if (request.method === 'GET') {
-        if (p === '/') return html(pageSignUp());
-        if (p === '/lookup') return html(pageLookup());
-        if (p === '/results') return html(pageResults());
-        const rb = p.match(/^\/results\/(\d+)$/);
-        if (rb) return html(pageRunner(rb[1]));
-        if (p === '/api/health') return json(await health(env));
-        if (p === '/logo.png') return await logoPng(env);
-        if (p === '/dashboard') return (await dashAuthed(env, request)) ? html(pageDash()) : html(pageDashLogin(!env.DASH_PASSWORD));
-        if (p === '/dashboard/logout') return new Response(null, { status: 302, headers: { location: '/dashboard', 'set-cookie': 'illa_dash=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax' } });
-        if (p.indexOf('/api/dash/') === 0) {
-          if (!(await dashAuthed(env, request))) return json({ ok: false, error: 'Signed out' }, 401);
-          if (p === '/api/dash/summary') return json(await dashSummary(env));
-          if (p === '/api/dash/entrants') return json(await dashEntrants(env, url.searchParams.get('q') || '', url.searchParams.get('d') || ''));
-          const dp = p.match(/^\/api\/dash\/person\/(\d+)$/);
-          if (dp) return json(await dashPerson(env, dp[1]));
-          if (p === '/api/dash/export') return await dashExport(env);
-        }
-        if (p === '/api/lookup') return json(await apiLookup(env, url.searchParams.get('q') || ''));
-        if (p === '/api/results') return json(await apiResults(env));
-        const ar = p.match(/^\/api\/runner\/(\d+)$/);
-        if (ar) return json(await apiRunner(env, ar[1]));
-        const ph = p.match(/^\/photo\/(\d+)\/([A-Za-z0-9_-]+)$/);
-        if (ph) return await photo(env, ph[1], ph[2]);
-      }
-      if (request.method === 'OPTIONS' && p === '/api/logo') return new Response(null, { headers: CORS });
-      if (request.method === 'POST' && p === '/api/logo') return await logoUpload(env, request);
-      if (request.method === 'POST' && p === '/dashboard/login') return await dashLogin(env, request);
-      if (request.method === 'POST' && p === '/api/enter') return json(await apiEnter(env, await request.json().catch(() => ({}))));
-      return html(pageShell('Not found', '<section class="band"><div class="wrap"><h1 class="h-dark">Page not found</h1><p><a class="btn btn-line" href="/">Back to sign up</a></p></div></section>', ''), 404);
-    } catch (err) {
-      return json({ ok: false, error: 'Something went wrong: ' + (err && err.message ? err.message : String(err)) }, 500);
-    }
-  },
-};
+function ilEsc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function ilHtml(s, status) { return new Response(s, { status: status || 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } }); }
+function ilTidy(s) {
+  s = String(s || '').trim().replace(/\s+/g, ' ');
+  if (s && (s === s.toUpperCase() || s === s.toLowerCase())) s = s.toLowerCase().replace(/(^|[\s'-])([a-z])/g, (m, a, b) => a + b.toUpperCase());
+  return s;
+}
+function ilTime(ms) {
+  if (!ms && ms !== 0) return '';
+  const s = Math.round(ms / 1000), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
+  return h + ':' + String(m).padStart(2, '0') + ':' + String(x).padStart(2, '0');
+}
+async function ilPrices(env) {
+  const p = await getPricing(env), band = bandNow(p);
+  const out = {};
+  IL_ORDER.forEach((d) => { out[d] = priceFor(p, d, '1', band); });
+  return out;
+}
 
-// ------------------------------------------------------------------ DATABASE
-let READY = false;
-async function ensureReady(env) {
-  if (READY) return;
+// ------------------------------------------------------------------ SETUP
+// Tables come from the D1 schema (same as RUN21SYD's, distances 19 and 6),
+// plus results and meta for this demo. Race 1 is copied in once.
+let IL_READY = false;
+async function ilReady(env) {
+  if (IL_READY) return;
   if (!env.DB) throw new Error('The D1 binding DB (illawarra-demo) is missing.');
   await env.DB.batch([
-    env.DB.prepare(`CREATE TABLE IF NOT EXISTS entries (
-      bib INTEGER PRIMARY KEY, distance TEXT NOT NULL, fname TEXT NOT NULL, lname TEXT NOT NULL,
-      gender TEXT, age_group TEXT, email TEXT, phone_e164 TEXT, source TEXT NOT NULL, created_at INTEGER NOT NULL)`),
-    env.DB.prepare(`CREATE TABLE IF NOT EXISTS results (
-      bib INTEGER PRIMARY KEY, time_ms INTEGER, status TEXT NOT NULL, from_race TEXT)`),
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS results (bib INTEGER PRIMARY KEY, time_ms INTEGER, status TEXT NOT NULL, from_race TEXT, thumb TEXT)'),
     env.DB.prepare('CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)'),
   ]);
-  const cols = (await env.DB.prepare('PRAGMA table_info(results)').all()).results || [];
-  if (!cols.some((c) => c.name === 'thumb')) await env.DB.prepare('ALTER TABLE results ADD COLUMN thumb TEXT').run();
-  const seeded = await env.DB.prepare("SELECT v FROM meta WHERE k = 'seeded_at'").first();
-  if (!seeded) await seedFromRace1(env);
-  const thumbs = await env.DB.prepare("SELECT v FROM meta WHERE k = 'thumbs_at'").first();
-  if (!thumbs) await fillThumbs(env);
-  const dates = await env.DB.prepare("SELECT v FROM meta WHERE k = 'dates_at'").first();
-  if (!dates) await fillOrderDates(env);
-  READY = true;
+  const seeded = await env.DB.prepare("SELECT v FROM meta WHERE k = 'seeded_r1'").first();
+  if (!seeded) await ilSeed(env);
+  IL_READY = true;
 }
 
-// Copy RUN21SYD Race 1 in: relabelled, surnames scrambled, no contact details.
-async function seedFromRace1(env) {
-  if (!env.TIMING_DB) throw new Error('The D1 binding TIMING_DB (run21syd-timing-2026) is missing, so Race 1 cannot be copied in.');
-  const rows = (await env.TIMING_DB.prepare(
-    'SELECT bib, first_name, gender, age, race_id, dq, COALESCE(net_ms, gun_time_ms) AS t, (finish_ms IS NOT NULL) AS fin, (start_ms IS NOT NULL OR finish_ms IS NOT NULL) AS seen FROM tm_entries'
+// RUN21SYD Race 1 → this event. Orders keep their real order dates and labels;
+// distances 21 → 19, 10 and 5 → 6; surnames scrambled; no email, no mobile;
+// bibs kept so the photos still match. Both RUN21SYD databases are only read.
+async function ilSeed(env) {
+  if (!env.REG_DB || !env.TIMING_DB) throw new Error('REG_DB and TIMING_DB bindings are needed to copy Race 1 in.');
+  const ts = nowTs();
+  const reg = (await env.REG_DB.prepare(
+    "SELECT bib, distance, fname, gender, age_group, payment_ref, order_label, method, ordered_at FROM v_rows WHERE race_code = 'R1' AND status = 'active' AND bib IS NOT NULL ORDER BY bib"
   ).all()).results || [];
-  const now = Date.now();
-  const stmts = [];
-  for (const r of rows) {
-    const bib = parseInt(r.bib, 10);
-    const dist = MAP_FROM_R1[r.race_id];
-    if (!bib || !dist) continue;
-    const g = ['M', 'F', 'X'].indexOf(r.gender) >= 0 ? r.gender : null;
-    const age = AGE_GROUPS.indexOf(r.age) >= 0 ? r.age : null;
-    stmts.push(env.DB.prepare('INSERT OR IGNORE INTO entries (bib, distance, fname, lname, gender, age_group, email, phone_e164, source, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)')
-      .bind(bib, dist, tidyName(r.first_name), SURNAMES[bib % SURNAMES.length], g, age, 'R1', now));
-    let status = 'DNS';
-    if (r.dq) status = 'DQ';
-    else if (r.fin && r.t) status = 'FIN';
-    else if (r.seen) status = 'DNF';
-    stmts.push(env.DB.prepare('INSERT OR IGNORE INTO results (bib, time_ms, status, from_race) VALUES (?, ?, ?, ?)')
-      .bind(bib, status === 'FIN' ? r.t : null, status, r.race_id));
+  const pr = await ilPrices(env);
+  const orders = {};
+  for (const r of reg) {
+    const d = IL_FROM_R1[r.distance]; if (!d) continue;
+    const o = orders[r.payment_ref] || (orders[r.payment_ref] = { label: r.order_label, method: r.method === 'card' || r.method === 'comp' ? r.method : 'test', at: r.ordered_at, cents: 0 });
+    o.cents += cents(pr[d]);
   }
-  for (let i = 0; i < stmts.length; i += 80) await env.DB.batch(stmts.slice(i, i + 80));
-  await env.DB.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('seeded_at', ?)").bind(String(now)).run();
-}
-
-// 1.2: one photo per Race 1 runner for the lookup cards — their chosen hero
-// photo if they picked one, otherwise the last photo they were seen in.
-async function fillThumbs(env) {
-  if (!env.TIMING_DB) return;
-  const rows = (await env.TIMING_DB.prepare(
-    `SELECT e.bib, COALESCE(e.hero_frame, x.frame_id) AS frame FROM tm_entries e LEFT JOIN (
+  const st = [];
+  for (const ref in orders) {
+    const o = orders[ref];
+    st.push(env.DB.prepare('INSERT OR IGNORE INTO orders (payment_ref, order_label, method, buyer_email, currency, goods_cents, amount_cents, ordered_at, created_at, notes) VALUES (?,?,?,NULL,?,?,?,?,?,?)')
+      .bind(ref, o.label, o.method, 'AUD', o.cents, o.method === 'comp' ? 0 : o.cents, o.at, o.at, 'RUN21SYD Race 1 example data'));
+  }
+  for (const r of reg) {
+    const d = IL_FROM_R1[r.distance]; if (!d) continue;
+    st.push(env.DB.prepare('INSERT OR IGNORE INTO entries (id, payment_ref, distance, pass, fname, lname, gender, age_group, email, phone_e164, protection, price_cents, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,NULL,?,?,?,?)')
+      .bind(r.bib, r.payment_ref, d, '1', ilTidy(r.fname), IL_SURNAMES[r.bib % IL_SURNAMES.length], r.gender || null, r.age_group || null, '', 'standard', cents(pr[d]), r.ordered_at, r.ordered_at));
+    st.push(env.DB.prepare("INSERT OR IGNORE INTO starts (entry_id, race_code, bib, distance, wave, status, created_at, updated_at) VALUES (?, 'R1', ?, ?, ?, 'active', ?, ?)")
+      .bind(r.bib, r.bib, d, IL_DIST[d].wave, r.ordered_at, r.ordered_at));
+  }
+  // Results and a photo for each runner from the My Lappy Race 1 timing.
+  const tm = (await env.TIMING_DB.prepare(
+    `SELECT e.bib, e.race_id, e.dq, COALESCE(e.net_ms, e.gun_time_ms) AS t, (e.finish_ms IS NOT NULL) AS fin,
+       (e.start_ms IS NOT NULL OR e.finish_ms IS NOT NULL) AS seen, COALESCE(e.hero_frame, x.frame_id) AS frame
+     FROM tm_entries e LEFT JOIN (
        SELECT bib, frame_id FROM (
          SELECT r.bib, r.frame_id, ROW_NUMBER() OVER (PARTITION BY r.bib ORDER BY r.taken_ms DESC) AS rn
          FROM tm_reads r JOIN tm_frames f ON f.id = r.frame_id
-         WHERE f.r2_key IS NOT NULL AND COALESCE(r.ignored, 0) = 0 AND r.orphan IS NULL
-       ) WHERE rn = 1
-     ) x ON x.bib = e.bib WHERE COALESCE(e.dq, 0) = 0`
+         WHERE f.r2_key IS NOT NULL AND COALESCE(r.ignored, 0) = 0 AND r.orphan IS NULL) WHERE rn = 1
+     ) x ON x.bib = e.bib`
   ).all()).results || [];
-  const stmts = rows.filter((r) => r.frame).map((r) => env.DB.prepare('UPDATE results SET thumb = ? WHERE bib = ?').bind(r.frame, parseInt(r.bib, 10)));
-  for (let i = 0; i < stmts.length; i += 80) await env.DB.batch(stmts.slice(i, i + 80));
-  await env.DB.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('thumbs_at', ?)").bind(String(Date.now())).run();
+  for (const r of tm) {
+    let status = 'DNS';
+    if (r.dq) status = 'DQ'; else if (r.fin && r.t) status = 'FIN'; else if (r.seen) status = 'DNF';
+    st.push(env.DB.prepare('INSERT OR IGNORE INTO results (bib, time_ms, status, from_race, thumb) VALUES (?,?,?,?,?)')
+      .bind(parseInt(r.bib, 10), status === 'FIN' ? r.t : null, status, r.race_id, r.dq ? null : (r.frame || null)));
+  }
+  for (let i = 0; i < st.length; i += 80) await env.DB.batch(st.slice(i, i + 80));
+  await env.DB.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('seeded_r1', ?)").bind(String(ts)).run();
 }
 
-// 1.4: Race 1 rows take the date the runner actually ordered at RUN21SYD, so the
-// dashboard's sales read like a real entry period. REG_DB is only ever read.
-async function fillOrderDates(env) {
-  if (!env.REG_DB) return;
-  const rows = (await env.REG_DB.prepare("SELECT bib, MIN(ordered_at) AS t FROM v_rows WHERE race_code = 'R1' AND bib IS NOT NULL GROUP BY bib").all()).results || [];
-  const stmts = rows.filter((r) => r.t).map((r) => env.DB.prepare("UPDATE entries SET created_at = ? WHERE bib = ? AND source = 'R1'").bind(r.t * 1000, r.bib));
-  for (let i = 0; i < stmts.length; i += 80) await env.DB.batch(stmts.slice(i, i + 80));
-  await env.DB.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('dates_at', ?)").bind(String(Date.now())).run();
-}
-
-function tidyName(s) {
-  s = String(s || '').trim().replace(/\s+/g, ' ');
-  if (!s) return s;
-  if (s === s.toUpperCase() || s === s.toLowerCase()) s = s.toLowerCase().replace(/(^|[\s'-])([a-z])/g, (m, a, b) => a + b.toUpperCase());
-  return s;
-}
-
-async function health(env) {
-  const n = await env.DB.prepare("SELECT COUNT(*) AS n, SUM(source = 'R1') AS r1, SUM(source = 'DEMO') AS demo, MAX(bib) AS last FROM entries").first();
-  return {
-    build: BUILD,
-    db: true,
-    timingDb: !!env.TIMING_DB,
-    photos: !!env.TIMING,
-    email: !!env.RESEND_API_KEY,
-    entries: n.n, race1: n.r1, demo: n.demo || 0, lastBib: n.last,
-  };
-}
-
-// ------------------------------------------------------------------ ENTER
-function phoneE164(dial, raw) {
+// ------------------------------------------------------------------ SIGN UP
+function ilPhone(dial, raw) {
   dial = String(dial || '').replace(/\D/g, '');
-  let s = String(raw || '').trim();
+  const s = String(raw || '').trim();
   if (!s) return '';
-  if (s.charAt(0) === '+') { const d = s.replace(/\D/g, ''); return d.length >= 7 ? '+' + d : ''; }
+  if (s.charAt(0) === '+') { const d0 = s.replace(/\D/g, ''); return d0.length >= 7 ? '+' + d0 : ''; }
   let d = s.replace(/\D/g, '');
   if (d.indexOf('00') === 0) { d = d.slice(2); return d.length >= 7 ? '+' + d : ''; }
   if (d.charAt(0) === '0') d = d.slice(1);
@@ -282,53 +5908,59 @@ function phoneE164(dial, raw) {
   return '+' + dial + d;
 }
 
-async function apiEnter(env, b) {
-  const dist = DISTANCES[b.distance] ? b.distance : null;
-  const fname = String(b.fname || '').trim().slice(0, 60);
-  const lname = String(b.lname || '').trim().slice(0, 60);
-  const gender = GENDERS[b.gender] ? b.gender : null;
+// The entry goes through RUN21SYD's own writeOrder as a test order: same
+// tables, same bib allocation (next number after the highest in R1), so it
+// shows up on every dashboard screen at once.
+async function ilEnter(env, request, b) {
+  const dist = IL_DIST[b.distance] ? b.distance : null;
+  const fname = cleanName(b.fname), lname = cleanName(b.lname);
+  const gender = GENDERS.indexOf(b.gender) >= 0 ? b.gender : null;
   const age = AGE_GROUPS.indexOf(b.age) >= 0 ? b.age : null;
-  const email = String(b.email || '').trim().toLowerCase().slice(0, 120);
-  const phone = phoneE164(b.dial, b.phone);
+  const email = clean(b.email, 120).toLowerCase();
+  const phone = ilPhone(b.dial, b.phone);
   if (!dist) return { ok: false, error: 'Choose a distance.' };
   if (!fname || !lname) return { ok: false, error: 'Type a first name and a last name.' };
   if (!gender) return { ok: false, error: 'Choose a gender.' };
   if (!age) return { ok: false, error: 'Choose an age group.' };
   if (!phone) return { ok: false, error: 'Type a mobile number.' };
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return { ok: false, error: 'Type an email address we can send your confirmation to.' };
-  let bib = 0;
-  for (let attempt = 0; attempt < 5 && !bib; attempt++) {
-    const m = await env.DB.prepare('SELECT MAX(bib) AS m FROM entries').first();
-    const next = Math.max(FIRST_NEW_BIB, (m && m.m ? m.m : 0) + 1);
-    const r = await env.DB.prepare('INSERT OR IGNORE INTO entries (bib, distance, fname, lname, gender, age_group, email, phone_e164, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .bind(next, dist, fname, lname, gender, age, email, phone, 'DEMO', Date.now()).run();
-    if (r.meta && r.meta.changes) bib = next;
-  }
-  if (!bib) return { ok: false, error: 'Could not give out a race number. Try again.' };
-  const mail = await sendConfirmation(env, { bib, dist, fname, lname, email });
+  const price = (await ilPrices(env))[dist];
+  // Saved as a normal order (method card, labelled DEMO-) so it counts on the
+  // dashboard's sales screens, which leave test orders out. Nothing is charged.
+  const ref = 'DEMO-' + crypto.randomUUID().replace(/-/g, '').slice(0, 16).toUpperCase();
+  const label = 'DEMO-' + ref.slice(5, 11);
+  const door = ndDoorCode(ndCookie(request, ND.door));
+  const w = await writeOrder(env, {
+    paymentRef: ref, order: label, method: 'card', notes: 'Demo sign-up on illawarra.364.digital. Nothing charged.', buyerEmail: email, buyerPhone: phone, currency: 'AUD',
+    amount: price, door: door || '',
+    entries: [{ raceId: dist, pass: '1', races: ['R1'], price, protection: 'standard', protectAmt: 0,
+      participant: { firstName: fname, lastName: lname, gender, ageGroup: age, wave: IL_DIST[dist].wave } }],
+  });
+  if (!w || !w.ok) return { ok: false, error: (w && w.error) || 'The entry did not save.' };
+  if (door) { try { await ndCartStart(env, ref, door, { entries: [{ participant: { firstName: fname, lastName: lname } }] }, { total: price }, ref); } catch (_) { /* campaigns never stop an entry */ } }
+  const row = await one(env, 'SELECT s.bib FROM starts s JOIN entries e ON e.id = s.entry_id WHERE e.payment_ref = ?', [ref]);
+  const bib = row ? row.bib : null;
+  const mail = await ilMail(env, { bib, dist, fname, lname, email });
   return { ok: true, bib, distance: dist, fname, email, emailed: mail.ok, emailNote: mail.note };
 }
 
-async function sendConfirmation(env, e) {
+async function ilMail(env, e) {
   if (!env.RESEND_API_KEY) return { ok: false, note: 'Email is not switched on for this demo yet (RESEND_API_KEY not set).' };
-  const d = DISTANCES[e.dist];
-  const gear = d.gear.map((g) => '<li style="margin:0 0 4px">' + esc(g) + '</li>').join('');
+  const d = IL_DIST[e.dist];
+  const gear = d.gear.map((g) => '<li style="margin:0 0 4px">' + ilEsc(g) + '</li>').join('');
+  const row = (k, v) => `<tr><td style="padding:12px 18px;border-top:1px solid #e4e1da;font-size:14px">${k}</td><td style="padding:12px 18px;border-top:1px solid #e4e1da;font-size:14px;text-align:right"><strong>${v}</strong></td></tr>`;
   const body = `<!doctype html><html><body style="margin:0;background:#ECE9E4;font-family:Poppins,Arial,sans-serif;color:#222921">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#ECE9E4;padding:24px 0"><tr><td align="center">
 <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#ffffff">
-<tr><td style="background:#222921;padding:22px 28px"><img src="https://illawarra.364.digital/logo.png" alt="${esc(EVENT.name)}" width="107" height="70" style="display:block;width:107px;height:70px;border:0"></td></tr>
+<tr><td style="background:#222921;padding:22px 28px"><img src="https://illawarra.364.digital/logo.png" alt="${ilEsc(IL.name)}" width="107" height="70" style="display:block;width:107px;height:70px;border:0"></td></tr>
 <tr><td style="padding:30px 28px 8px">
-<div style="font-family:'Bebas Neue',Impact,Arial,sans-serif;font-size:34px;letter-spacing:2px;color:#0A0804;line-height:1.1">YOU'RE IN, ${esc(e.fname.toUpperCase())}</div>
+<div style="font-family:'Bebas Neue',Impact,Arial,sans-serif;font-size:34px;letter-spacing:2px;color:#0A0804;line-height:1.1">YOU'RE IN, ${ilEsc(e.fname.toUpperCase())}</div>
 <div style="width:56px;height:3px;background:#CCA976;margin:14px 0 18px"></div>
-<p style="font-size:15px;line-height:1.6;margin:0 0 18px">Thanks for entering the ${esc(EVENT.name)} ${EVENT.year}. Here are your details for race day.</p>
+<p style="font-size:15px;line-height:1.6;margin:0 0 18px">Thanks for entering the ${ilEsc(IL.name)} ${IL.year}. Here are your details for race day.</p>
 <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border:1px solid #e4e1da;margin:0 0 20px">
 <tr><td style="padding:16px 18px;background:#222921;color:#ECE9E4;font-family:'Bebas Neue',Impact,Arial,sans-serif;letter-spacing:2px;font-size:18px">RACE NUMBER</td>
 <td style="padding:16px 18px;background:#222921;color:#CCA976;font-family:'Bebas Neue',Impact,Arial,sans-serif;font-size:40px;letter-spacing:2px;text-align:right">${e.bib}</td></tr>
-<tr><td style="padding:12px 18px;border-top:1px solid #e4e1da;font-size:14px">Name</td><td style="padding:12px 18px;border-top:1px solid #e4e1da;font-size:14px;text-align:right"><strong>${esc(e.fname)} ${esc(e.lname)}</strong></td></tr>
-<tr><td style="padding:12px 18px;border-top:1px solid #e4e1da;font-size:14px">Distance</td><td style="padding:12px 18px;border-top:1px solid #e4e1da;font-size:14px;text-align:right"><strong>${d.label}</strong></td></tr>
-<tr><td style="padding:12px 18px;border-top:1px solid #e4e1da;font-size:14px">Date</td><td style="padding:12px 18px;border-top:1px solid #e4e1da;font-size:14px;text-align:right"><strong>${EVENT.dateLong}</strong></td></tr>
-<tr><td style="padding:12px 18px;border-top:1px solid #e4e1da;font-size:14px">Start</td><td style="padding:12px 18px;border-top:1px solid #e4e1da;font-size:14px;text-align:right"><strong>${d.start}, ${esc(d.startPlace)}</strong></td></tr>
-<tr><td style="padding:12px 18px;border-top:1px solid #e4e1da;font-size:14px">Cut-off</td><td style="padding:12px 18px;border-top:1px solid #e4e1da;font-size:14px;text-align:right"><strong>${d.cutoff}</strong></td></tr>
+${row('Name', ilEsc(e.fname) + ' ' + ilEsc(e.lname))}${row('Distance', d.label)}${row('Date', IL.dateLong)}${row('Start', d.start + ', ' + ilEsc(d.startPlace))}${row('Cut-off', d.cutoff)}
 </table>
 <div style="font-family:'Bebas Neue',Impact,Arial,sans-serif;font-size:22px;letter-spacing:2px;color:#0A0804;margin:0 0 8px">MANDATORY GEAR FOR THE ${d.label}</div>
 <ul style="font-size:14px;line-height:1.5;margin:0 0 20px;padding-left:20px">${gear}</ul>
@@ -340,66 +5972,61 @@ async function sendConfirmation(env, e) {
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: { authorization: 'Bearer ' + env.RESEND_API_KEY, 'content-type': 'application/json' },
-      body: JSON.stringify({ from: EVENT.sender, to: [e.email], subject: "You're in — " + EVENT.name + ' ' + EVENT.year + ' · Race number ' + e.bib, html: body }),
+      body: JSON.stringify({ from: IL.sender, to: [e.email], subject: "You're in — " + IL.name + ' ' + IL.year + ' · Race number ' + e.bib, html: body }),
     });
-    if (!res.ok) return { ok: false, note: 'The email did not send (Resend said ' + res.status + ').' };
-    return { ok: true, note: '' };
-  } catch (err) {
-    return { ok: false, note: 'The email did not send.' };
-  }
+    return res.ok ? { ok: true, note: '' } : { ok: false, note: 'The email did not send (Resend said ' + res.status + ').' };
+  } catch (_) { return { ok: false, note: 'The email did not send.' }; }
 }
 
 // ------------------------------------------------------------------ LOOKUP + RESULTS
-async function apiLookup(env, q) {
+const IL_ROWS = `SELECT s.bib, e.fname, e.lname, s.distance, e.gender, e.age_group, r.status, r.time_ms, r.thumb
+  FROM starts s JOIN entries e ON e.id = s.entry_id LEFT JOIN results r ON r.bib = s.bib
+  WHERE s.race_code = 'R1' AND s.status = 'active'`;
+
+async function ilLookupApi(env, q) {
   q = String(q || '').trim().toLowerCase();
   if (!q) return { rows: [] };
-  const like = '%' + q + '%';
-  const rows = (await env.DB.prepare(
-    "SELECT e.bib, e.fname, e.lname, e.distance, e.gender, e.age_group, r.status, r.time_ms, r.thumb FROM entries e LEFT JOIN results r ON r.bib = e.bib WHERE LOWER(e.fname || ' ' || e.lname) LIKE ? OR LOWER(e.lname) LIKE ? OR CAST(e.bib AS TEXT) = ? ORDER BY e.lname, e.fname LIMIT 40"
-  ).bind(like, like, q).all()).results || [];
+  const rows = await all(env, IL_ROWS + " AND (LOWER(e.fname || ' ' || e.lname) LIKE ? OR LOWER(e.lname) LIKE ? OR CAST(s.bib AS TEXT) = ?) ORDER BY e.lname, e.fname LIMIT 40",
+    ['%' + q + '%', '%' + q + '%', q]);
   return { rows: rows.map((r) => ({
-    bib: r.bib, name: r.fname + ' ' + r.lname, distance: r.distance, gender: GENDERS[r.gender] || '', age: r.age_group || '',
-    status: r.status || 'ENTERED', time: r.status === 'FIN' ? fmtTime(r.time_ms) : '',
-    photo: r.thumb ? '/photo/' + r.bib + '/' + r.thumb : '',
+    bib: r.bib, name: r.fname + ' ' + r.lname, distance: (IL_DIST[r.distance] || {}).label || r.distance,
+    gender: r.gender || '', age: r.age_group || '', status: r.status || 'ENTERED',
+    time: r.status === 'FIN' ? ilTime(r.time_ms) : '', photo: r.thumb ? '/photo/' + r.bib + '/' + r.thumb : '',
   })) };
 }
 
-async function rankedResults(env) {
-  const rows = (await env.DB.prepare(
-    'SELECT e.bib, e.fname, e.lname, e.distance, e.gender, e.age_group, r.time_ms, r.status FROM results r JOIN entries e ON e.bib = r.bib'
-  ).all()).results || [];
+async function ilRanked(env) {
+  const rows = await all(env, IL_ROWS);
   const out = {};
-  for (const d of DIST_ORDER) {
+  for (const d of IL_ORDER) {
     const fin = rows.filter((r) => r.distance === d && r.status === 'FIN').sort((a, b) => a.time_ms - b.time_ms);
     const g = {}, ag = {};
     fin.forEach((r, i) => {
-      r.place = i + 1;
-      g[r.gender] = (g[r.gender] || 0) + 1; r.gPlace = g[r.gender];
+      r.place = i + 1; g[r.gender] = (g[r.gender] || 0) + 1; r.gPlace = g[r.gender];
       const k = r.gender + '|' + r.age_group; ag[k] = (ag[k] || 0) + 1; r.agPlace = ag[k];
     });
-    const dnf = rows.filter((r) => r.distance === d && r.status === 'DNF').sort((a, b) => a.lname.localeCompare(b.lname));
-    out[d] = { finishers: fin, dnf, genderCount: g };
+    out[d] = { finishers: fin, dnf: rows.filter((r) => r.distance === d && r.status === 'DNF').sort((a, b) => a.lname.localeCompare(b.lname)), genderCount: g };
   }
   return out;
 }
 
-async function apiResults(env) {
-  const r = await rankedResults(env);
-  const pack = (x) => ({ bib: x.bib, name: x.fname + ' ' + x.lname, gender: x.gender, age: x.age_group, time: fmtTime(x.time_ms), place: x.place, gPlace: x.gPlace });
-  const out = {};
-  for (const d of DIST_ORDER) out[d] = { finishers: r[d].finishers.map(pack), dnf: r[d].dnf.map((x) => ({ bib: x.bib, name: x.fname + ' ' + x.lname, gender: x.gender, age: x.age_group })) };
+async function ilResultsApi(env) {
+  const r = await ilRanked(env), out = {};
+  for (const d of IL_ORDER) out[d] = {
+    finishers: r[d].finishers.map((x) => ({ bib: x.bib, name: x.fname + ' ' + x.lname, gender: x.gender || '', age: x.age_group, time: ilTime(x.time_ms), place: x.place, gPlace: x.gPlace })),
+    dnf: r[d].dnf.map((x) => ({ bib: x.bib, name: x.fname + ' ' + x.lname })),
+  };
   return { distances: out };
 }
 
-async function apiRunner(env, bib) {
+async function ilRunnerApi(env, bib) {
   bib = parseInt(bib, 10);
-  const e = await env.DB.prepare('SELECT e.*, r.status, r.time_ms FROM entries e LEFT JOIN results r ON r.bib = e.bib WHERE e.bib = ?').bind(bib).first();
+  const e = await one(env, IL_ROWS + ' AND s.bib = ?', [bib]);
   if (!e) return { ok: false, error: 'No runner with that race number.' };
-  const r = await rankedResults(env);
-  const d = r[e.distance] || { finishers: [], genderCount: {} };
+  const d = (await ilRanked(env))[e.distance] || { finishers: [], genderCount: {} };
   const me = d.finishers.find((x) => x.bib === bib);
   let photos = [], hero = null;
-  if (env.TIMING && e.source === 'R1' && e.status !== 'DQ') {
+  if (env.TIMING && e.status && e.status !== 'DQ') {
     try {
       const res = await env.TIMING.fetch('https://timing/api/public/photos/' + bib);
       if (res.ok) {
@@ -407,160 +6034,72 @@ async function apiRunner(env, bib) {
         photos = (j.photos || []).map((p) => ({ src: '/photo/' + bib + '/' + p.id, point: p.point || '', at: p.at }));
         if (j.hero) hero = '/photo/' + bib + '/' + j.hero;
       }
-    } catch (err) { /* photos are a bonus; the result still shows */ }
+    } catch (_) { /* photos are a bonus */ }
   }
   if (!hero && photos.length) hero = photos[photos.length - 1].src;
   return {
-    ok: true,
-    bib, name: e.fname + ' ' + e.lname, fname: e.fname, distance: e.distance,
-    gender: GENDERS[e.gender] || '', genderCode: e.gender, age: e.age_group || '',
-    status: e.status || 'ENTERED', time: me ? fmtTime(me.time_ms) : '',
-    place: me ? me.place : null, of: d.finishers.length,
-    gPlace: me ? me.gPlace : null, gOf: me ? d.genderCount[e.gender] : null,
-    agPlace: me ? me.agPlace : null,
-    photos, hero,
+    ok: true, bib, name: e.fname + ' ' + e.lname, fname: e.fname, distance: (IL_DIST[e.distance] || {}).label || e.distance,
+    gender: e.gender || '', age: e.age_group || '', status: e.status || 'ENTERED', time: me ? ilTime(me.time_ms) : '',
+    place: me ? me.place : null, of: d.finishers.length, gPlace: me ? me.gPlace : null, gOf: me ? d.genderCount[e.gender] : null,
+    agPlace: me ? me.agPlace : null, photos, hero,
   };
 }
 
-async function photo(env, bib, frame) {
+async function ilPhoto(env, bib, frame) {
   if (!env.TIMING) return new Response('Photos are not connected', { status: 404 });
   const res = await env.TIMING.fetch('https://timing/api/public/photo/' + bib + '/' + encodeURIComponent(frame));
   if (!res.ok) return new Response('Not found', { status: 404 });
   return new Response(res.body, { headers: { 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=86400' } });
 }
 
-// 1.3: the logo as a PNG. Written once (the slot refuses a second write), then served.
-const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'POST, OPTIONS', 'access-control-allow-headers': 'content-type' };
-async function logoUpload(env, request) {
+// The logo as a cropped PNG (Gmail mangles their .webp). Stored once in meta.
+const IL_CORS = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'POST, OPTIONS', 'access-control-allow-headers': 'content-type' };
+async function ilLogoUpload(env, request) {
   const have = await env.DB.prepare("SELECT 1 AS ok FROM meta WHERE k = 'logo_png'").first();
-  if (have) return new Response(JSON.stringify({ ok: false, error: 'Logo already stored' }), { status: 409, headers: CORS });
+  if (have) return new Response(JSON.stringify({ ok: false, error: 'Logo already stored' }), { status: 409, headers: IL_CORS });
   const buf = new Uint8Array(await request.arrayBuffer());
-  const sig = [0x89, 0x50, 0x4e, 0x47];
-  if (buf.length < 100 || buf.length > 400000 || sig.some((b, i) => buf[i] !== b)) return new Response(JSON.stringify({ ok: false, error: 'Not a PNG' }), { status: 400, headers: CORS });
+  if (buf.length < 100 || buf.length > 400000 || [0x89, 0x50, 0x4e, 0x47].some((x, i) => buf[i] !== x)) return new Response(JSON.stringify({ ok: false, error: 'Not a PNG' }), { status: 400, headers: IL_CORS });
   let bin = '';
   for (let i = 0; i < buf.length; i += 8192) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 8192));
   await env.DB.prepare("INSERT INTO meta (k, v) VALUES ('logo_png', ?)").bind(btoa(bin)).run();
-  LOGO = null;
-  return new Response(JSON.stringify({ ok: true, bytes: buf.length }), { headers: { ...CORS, 'content-type': 'application/json' } });
+  IL_LOGO = null;
+  return new Response(JSON.stringify({ ok: true, bytes: buf.length }), { headers: { ...IL_CORS, 'content-type': 'application/json' } });
 }
-let LOGO = null;
-async function logoPng(env) {
-  if (!LOGO) {
+let IL_LOGO = null;
+async function ilLogo(env) {
+  if (!IL_LOGO) {
     const r = await env.DB.prepare("SELECT v FROM meta WHERE k = 'logo_png'").first();
-    if (!r) return Response.redirect(IMG.logo, 302);
-    LOGO = Uint8Array.from(atob(r.v), (c) => c.charCodeAt(0));
+    if (!r) return Response.redirect(IL_IMG.logoWebp, 302);
+    IL_LOGO = Uint8Array.from(atob(r.v), (c) => c.charCodeAt(0));
   }
-  return new Response(LOGO, { headers: { 'content-type': 'image/png', 'cache-control': 'public, max-age=3600' } });
+  return new Response(IL_LOGO, { headers: { 'content-type': 'image/png', 'cache-control': 'public, max-age=3600' } });
 }
 
-// ------------------------------------------------------------------ DASHBOARD (1.4)
-// Password is the DASH_PASSWORD secret. A signed cookie remembers the computer
-// for 14 days, then the password is asked for again. Look-only: nothing here
-// changes an entry.
-const DASH_DAYS = 14;
-const TZ = 'Australia/Sydney';
-async function hmac(key, msg) {
-  const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const sig = await crypto.subtle.sign('HMAC', k, new TextEncoder().encode(msg));
-  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
-async function dashAuthed(env, request) {
-  if (!env.DASH_PASSWORD) return false;
-  const m = (request.headers.get('cookie') || '').match(/(?:^|;\s*)illa_dash=(\d+)\.([a-f0-9]+)/);
-  if (!m || Number(m[1]) < Date.now()) return false;
-  return m[2] === (await hmac(env.DASH_PASSWORD, 'dash.' + m[1]));
-}
-async function dashLogin(env, request) {
-  const form = await request.formData().catch(() => null);
-  const pw = form ? String(form.get('password') || '') : '';
-  if (!env.DASH_PASSWORD || pw !== env.DASH_PASSWORD) return html(pageDashLogin(!env.DASH_PASSWORD, true), 401);
-  const exp = Date.now() + DASH_DAYS * 86400000;
-  const cookie = 'illa_dash=' + exp + '.' + (await hmac(env.DASH_PASSWORD, 'dash.' + exp)) + '; Path=/; Max-Age=' + DASH_DAYS * 86400 + '; HttpOnly; Secure; SameSite=Lax';
-  return new Response(null, { status: 303, headers: { location: '/dashboard', 'set-cookie': cookie } });
-}
-function sydDay(ms) { return new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms)); }
-function sydWhen(ms) { return new Intl.DateTimeFormat('en-AU', { timeZone: TZ, day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(ms)); }
-
-async function dashSummary(env) {
-  const rows = (await env.DB.prepare('SELECT distance, created_at FROM entries').all()).results || [];
-  const now = Date.now(), today = sydDay(now), yday = sydDay(now - 86400000);
-  const within = (ms, days) => now - ms < days * 86400000;
-  const price = (d) => (DISTANCES[d] ? DISTANCES[d].price : 0);
-  const tile = (f) => { const x = rows.filter(f); return { n: x.length, dollars: x.reduce((a, r) => a + price(r.distance), 0) }; };
-  const days = {};
-  for (const r of rows) { const k = sydDay(r.created_at); days[k] = (days[k] || 0) + 1; }
-  const first = rows.length ? Math.min(...rows.map((r) => r.created_at)) : now;
-  const series = [];
-  for (let t = first; ; t += 86400000) { const k = sydDay(t); if (!series.length || series[series.length - 1].day !== k) series.push({ day: k, n: days[k] || 0 }); if (k === today || t > now + 86400000) break; }
-  const byDist = DIST_ORDER.map((d) => { const x = rows.filter((r) => r.distance === d); return { distance: d, n: x.length, dollars: x.length * price(d) }; });
-  const res = await env.DB.prepare("SELECT SUM(status = 'FIN') AS fin, SUM(status = 'DNF') AS dnf FROM results").first();
-  return {
-    ok: true,
-    tiles: [
-      { label: 'Sales today', ...tile((r) => sydDay(r.created_at) === today) },
-      { label: 'Sales yesterday', ...tile((r) => sydDay(r.created_at) === yday) },
-      { label: 'Last 7 days', ...tile((r) => within(r.created_at, 7)) },
-      { label: 'Last 30 days', ...tile((r) => within(r.created_at, 30)) },
-      { label: 'Last 90 days', ...tile((r) => within(r.created_at, 90)) },
-      { label: 'All time', ...tile(() => true) },
-    ],
-    byDist, series, finishers: res.fin || 0, dnf: res.dnf || 0,
-    eventDate: EVENT.dateLong,
-  };
+async function ilHealth(env) {
+  const n = await one(env, "SELECT COUNT(*) AS n, SUM(o.payment_ref LIKE 'DEMO-%') AS demo, MAX(s.bib) AS last FROM starts s JOIN entries e ON e.id = s.entry_id JOIN orders o ON o.payment_ref = e.payment_ref WHERE s.race_code = 'R1'");
+  return { build: BUILD, base: 'RUN21SYD 009 ' + BASE_BUILD, db: !!env.DB, kv: !!env.KV, timingDb: !!env.TIMING_DB, regDb: !!env.REG_DB,
+    photos: !!env.TIMING, email: !!env.RESEND_API_KEY, dashPassword: !!env.DASH_PASSWORD,
+    entries: n ? n.n : 0, demo: n ? (n.demo || 0) : 0, lastBib: n ? n.last : null };
 }
 
-async function dashEntrants(env, q, d) {
-  q = String(q || '').trim().toLowerCase();
-  const where = [], args = [];
-  if (DISTANCES[d]) { where.push('e.distance = ?'); args.push(d); }
-  if (q) { where.push("(LOWER(e.fname || ' ' || e.lname) LIKE ? OR LOWER(COALESCE(e.email, '')) LIKE ? OR CAST(e.bib AS TEXT) LIKE ?)"); args.push('%' + q + '%', '%' + q + '%', q + '%'); }
-  const rows = (await env.DB.prepare(
-    'SELECT e.bib, e.fname, e.lname, e.distance, e.gender, e.age_group, e.source, e.created_at, r.status, r.time_ms FROM entries e LEFT JOIN results r ON r.bib = e.bib' +
-    (where.length ? ' WHERE ' + where.join(' AND ') : '') + ' ORDER BY e.created_at DESC, e.bib DESC LIMIT 400'
-  ).bind(...args).all()).results || [];
-  return { ok: true, rows: rows.map((r) => ({
-    bib: r.bib, name: r.fname + ' ' + r.lname, distance: r.distance, gender: r.gender || '', age: r.age_group || '',
-    entered: sydWhen(r.created_at), demo: r.source === 'DEMO',
-    result: r.status === 'FIN' ? fmtTime(r.time_ms) : (r.status || ''),
-  })) };
+// Campaign visits, the same way RUN21SYD's entry page notes them (?door=).
+async function ilSignUpResponse(request, env, url, ctx) {
+  const res = ilHtml(ilSignUp(await ilPrices(env)));
+  let sid = ndCookie(request, ND.visit);
+  if (!/^[a-f0-9]{32}$/.test(sid)) {
+    sid = crypto.randomUUID().replace(/-/g, '');
+    res.headers.append('set-cookie', ND.visit + '=' + sid + '; Path=/; Max-Age=31536000; SameSite=Lax; Secure');
+  }
+  const door = ndDoorFrom(url);
+  if (door) {
+    res.headers.append('set-cookie', ND.door + '=' + door + '; Path=/; Max-Age=2592000; SameSite=Lax; Secure');
+    const job = ndLogVisit(env, sid, door);
+    if (ctx && ctx.waitUntil) ctx.waitUntil(job); else await job;
+  }
+  return res;
 }
 
-async function dashPerson(env, bib) {
-  const e = await env.DB.prepare('SELECT e.*, r.status, r.time_ms, r.thumb FROM entries e LEFT JOIN results r ON r.bib = e.bib WHERE e.bib = ?').bind(parseInt(bib, 10)).first();
-  if (!e) return { ok: false, error: 'Not found' };
-  return { ok: true, person: {
-    bib: e.bib, name: e.fname + ' ' + e.lname, distance: e.distance, price: DISTANCES[e.distance] ? DISTANCES[e.distance].price : 0,
-    gender: GENDERS[e.gender] || '', age: e.age_group || '', email: e.email || '', phone: e.phone_e164 || '',
-    entered: sydWhen(e.created_at), source: e.source === 'R1' ? 'Race 1 example data' : 'Signed up on this site',
-    status: e.status || 'ENTERED', time: e.status === 'FIN' ? fmtTime(e.time_ms) : '',
-    photo: e.thumb ? '/photo/' + e.bib + '/' + e.thumb : '',
-  } };
-}
-
-async function dashExport(env) {
-  const rows = (await env.DB.prepare('SELECT e.*, r.status, r.time_ms FROM entries e LEFT JOIN results r ON r.bib = e.bib ORDER BY e.bib').all()).results || [];
-  const cell = (v) => { v = String(v == null ? '' : v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
-  const head = ['Race number', 'First name', 'Last name', 'Distance', 'Gender', 'Age group', 'Email', 'Mobile', 'Entered (Sydney)', 'Price', 'Result', 'Time', 'Source'];
-  const lines = [head.join(',')].concat(rows.map((r) => [
-    r.bib, r.fname, r.lname, r.distance, GENDERS[r.gender] || '', r.age_group || '', r.email || '', r.phone_e164 || '', sydWhen(r.created_at),
-    DISTANCES[r.distance] ? DISTANCES[r.distance].price : '', r.status || 'ENTERED', r.status === 'FIN' ? fmtTime(r.time_ms) : '', r.source === 'R1' ? 'Race 1 example' : 'Demo sign-up',
-  ].map(cell).join(',')));
-  return new Response('\ufeff' + lines.join('\r\n'), { headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="illawarra-entrants-' + sydDay(Date.now()) + '.csv"', 'cache-control': 'no-store' } });
-}
-
-function fmtTime(ms) {
-  if (!ms && ms !== 0) return '';
-  const s = Math.round(ms / 1000);
-  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
-  return h + ':' + String(m).padStart(2, '0') + ':' + String(x).padStart(2, '0');
-}
-
-// ------------------------------------------------------------------ HTML
-function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
-function html(s, status) { return new Response(s, { status: status || 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } }); }
-function json(o, status) { return new Response(JSON.stringify(o), { status: status || 200, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } }); }
-
-const CSS = `
+const IL_CSS = `
 :root{--green:#222921;--gold:#CCA976;--stone:#ECE9E4;--ink:#0A0804;--text:#222921;--muted:#5d625b;--line:#e4e1da;--white:#fff}
 *{box-sizing:border-box}html,body{margin:0}
 body{font-family:Poppins,system-ui,sans-serif;color:var(--text);background:#fff;font-size:15px;line-height:1.6;-webkit-font-smoothing:antialiased}
@@ -750,116 +6289,58 @@ table.ent td.b{font-family:'Bebas Neue',Impact,sans-serif;font-size:20px;color:v
 @media(max-width:520px){.wrap{padding:0 18px}.nav{gap:12px}.nav a{font-size:15px}header.top .logo img{height:42px;margin-top:0}}
 `;
 
-const ICON = {
+const IL_ICON = {
   map: '<svg viewBox="0 0 576 512"><path d="M408 120c0 54.6-73.1 151.9-105.2 192c-7.7 9.6-22 9.6-29.6 0C241.1 271.9 168 174.6 168 120C168 53.7 221.7 0 288 0s120 53.7 120 120zm8 80.4c3.5-6.9 6.7-13.8 9.6-20.6c.5-1.2 1-2.5 1.5-3.7l116-46.4C558.9 123.4 576 135 576 152V422.8c0 9.8-6 18.6-15.1 22.3L416 503V200.4zM137.6 138.3c2.4 14.1 7.2 28.3 12.8 41.5c2.9 6.8 6.1 13.7 9.6 20.6V451.8L32.9 502.7C17.1 509 0 497.4 0 480.4V209.6c0-9.8 6-18.6 15.1-22.3l122.6-49zM327.8 332c13.9-17.4 35.7-45.7 56.2-77V504.3L192 449.4V255c20.5 31.3 42.3 59.6 56.2 77c20.5 25.6 59.1 25.6 79.6 0zM288 152a40 40 0 1 0 0-80 40 40 0 1 0 0 80z"/></svg>',
   peak: '<svg viewBox="0 0 576 512"><path d="M256 32c12.5 0 24.1 6.4 30.8 17L503.4 394.4c5.6 8.9 8.6 19.2 8.6 29.7c0 30.9-25 55.9-55.9 55.9H55.9C25 480 0 455 0 424.1c0-10.5 3-20.8 8.6-29.7L225.2 49c6.6-10.6 18.3-17 30.8-17zm65 192L256 120 193 224l15.8 18.4c6.1 7.1 17.1 7.1 23.2 0L256 214.8l24 27.6c6.1 7.1 17.1 7.1 23.2 0L321 224z"/></svg>',
   cal: '<svg viewBox="0 0 448 512"><path d="M128 0c17.7 0 32 14.3 32 32V64H288V32c0-17.7 14.3-32 32-32s32 14.3 32 32V64h48c26.5 0 48 21.5 48 48v48H0V112C0 85.5 21.5 64 48 64H96V32c0-17.7 14.3-32 32-32zM0 192H448V464c0 26.5-21.5 48-48 48H48c-26.5 0-48-21.5-48-48V192zm64 80v32c0 8.8 7.2 16 16 16h32c8.8 0 16-7.2 16-16V272c0-8.8-7.2-16-16-16H80c-8.8 0-16 7.2-16 16zm128 0v32c0 8.8 7.2 16 16 16h32c8.8 0 16-7.2 16-16V272c0-8.8-7.2-16-16-16H208c-8.8 0-16 7.2-16 16zm144-16c-8.8 0-16 7.2-16 16v32c0 8.8 7.2 16 16 16h32c8.8 0 16-7.2 16-16V272c0-8.8-7.2-16-16-16H336zM64 400v32c0 8.8 7.2 16 16 16h32c8.8 0 16-7.2 16-16V400c0-8.8-7.2-16-16-16H80c-8.8 0-16 7.2-16 16zm144-16c-8.8 0-16 7.2-16 16v32c0 8.8 7.2 16 16 16h32c8.8 0 16-7.2 16-16V400c0-8.8-7.2-16-16-16H208zm112 16v32c0 8.8 7.2 16 16 16h32c8.8 0 16-7.2 16-16V400c0-8.8-7.2-16-16-16H336c-8.8 0-16 7.2-16 16z"/></svg>',
 };
 
-function pageShell(title, body, on, script) {
+function ilShell(title, body, on, script) {
   const nav = [['/', 'Sign up'], ['/lookup', 'Lookup'], ['/results', 'Results']]
     .map(([h, t]) => `<a href="${h}" class="${on === h ? 'on' : ''}">${t}</a>`).join('');
   return `<!doctype html><html lang="en-AU"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${esc(title)} · ${esc(EVENT.name)}</title>
+<title>${ilEsc(title)} · ${ilEsc(IL.name)}</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Poppins:wght@400;500;600&display=swap" rel="stylesheet">
-<style>${CSS}</style></head><body>
-<header class="top"><div class="wrap"><a class="logo" href="/"><img src="/logo.png" alt="${esc(EVENT.name)}"></a><nav class="nav">${nav}</nav></div></header>
+<style>${IL_CSS}</style></head><body>
+<header class="top"><div class="wrap"><a class="logo" href="/"><img src="/logo.png" alt="${ilEsc(IL.name)}"></a><nav class="nav">${nav}</nav></div></header>
 ${body}
-<footer class="foot"><div class="wrap"><img src="/logo.png" alt=""><div>${esc(EVENT.name)} · ${EVENT.dateLong} · ${esc(EVENT.place)}<br>Registration, timing and photos by 364 Digital. Demonstration site — nothing is charged.</div></div></footer>
+<footer class="foot"><div class="wrap"><img src="/logo.png" alt=""><div>${ilEsc(IL.name)} · ${IL.dateLong} · ${ilEsc(IL.place)}<br>Registration, timing and photos by 364 Digital. Demonstration site — nothing is charged.</div></div></footer>
 ${script ? '<script>' + script + '</script>' : ''}
 </body></html>`;
 }
 
-// ---- Dashboard pages (1.4)
-function pageDashLogin(noPassword, wrong) {
-  const body = `<div class="login"><h1 class="h-dark">Dashboard</h1><div class="rule"></div>
-${noPassword ? '<p>The dashboard password is not set yet. Add the secret <strong>DASH_PASSWORD</strong> to the <strong>illawarra</strong> Worker in Cloudflare.</p>'
-    : `<form method="post" action="/dashboard/login">${wrong ? '<div class="err" style="display:block">That password is not right.</div>' : ''}
-<label class="f" for="pw">Password</label><input class="t" id="pw" name="password" type="password" autofocus autocomplete="current-password">
-<p class="hint">This computer stays signed in for 14 days.</p>
-<button class="btn btn-gold" type="submit" style="margin-top:8px">Sign in</button></form>`}</div>`;
-  return pageShell('Dashboard', body, '/dashboard');
-}
-
-function pageDash() {
-  const body = `<div class="dash-wrap">
-<div class="dash-head"><div><h1>Dashboard</h1><small>${esc(EVENT.name)} · ${EVENT.dateLong}</small></div>
-<div style="display:flex;gap:10px;flex-wrap:wrap"><a class="btn btn-gold" href="/api/dash/export">Download Excel</a><a class="btn btn-line" href="/dashboard/logout">Sign out</a></div></div>
-<div class="tiles" id="tiles"></div>
-<div class="dash-row">
-<div class="panel"><h3>By distance</h3><div id="bydist"></div><p class="hint" id="resnote" style="margin-top:12px"></p></div>
-<div class="panel chart"><h3>Entries per day</h3><div id="chart"></div></div>
-</div>
-<div class="panel">
-<h3>Entrants</h3>
-<div class="dash-tools"><input class="t" id="q" placeholder="Search name, email or race number" autocomplete="off">
-<button type="button" class="choice on" data-d="">All</button>${DIST_ORDER.map((d) => `<button type="button" class="choice" data-d="${d}">${d}</button>`).join('')}</div>
-<div class="hint" id="cnt"></div>
-<table class="ent"><thead><tr><th>No.</th><th>Name</th><th>Distance</th><th class="hide">Gender</th><th class="hide">Age</th><th class="hide">Entered</th><th>Result</th></tr></thead><tbody id="rows"></tbody></table>
-</div>
-</div>
-<div class="drawer" id="dr"></div>`;
-  const script = `
-function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
-function money(n){return '$'+Number(n||0).toLocaleString('en-AU');}
-function get(u){return fetch(u,{cache:'no-store'}).then(function(r){if(r.status===401){location.href='/dashboard';throw 0;}return r.json();});}
-get('/api/dash/summary').then(function(j){
- document.getElementById('tiles').innerHTML=j.tiles.map(function(t){return '<div class="tile"><small>'+esc(t.label)+'</small><b>'+t.n+'</b><span>'+money(t.dollars)+'</span></div>';}).join('');
- document.getElementById('bydist').innerHTML=j.byDist.map(function(d){return '<div class="dist-line"><div><b>'+d.distance+'</b></div><div style="text-align:right"><b>'+d.n+'</b><br><span>'+money(d.dollars)+'</span></div></div>';}).join('');
- document.getElementById('resnote').textContent='Results in: '+j.finishers+' finishers, '+j.dnf+' did not finish.';
- var s=j.series,max=Math.max.apply(null,s.map(function(x){return x.n;}).concat([1])),w=1000,h=190,bw=w/s.length;
- var bars=s.map(function(x,i){var bh=Math.round((x.n/max)*(h-14));return '<rect x="'+(i*bw+0.5).toFixed(1)+'" y="'+(h-bh)+'" width="'+Math.max(bw-1,1).toFixed(1)+'" height="'+bh+'" fill="#222921"><title>'+x.day+': '+x.n+'</title></rect>';}).join('');
- document.getElementById('chart').innerHTML='<svg viewBox="0 0 '+w+' '+h+'" preserveAspectRatio="none">'+bars+'<line x1="0" y1="'+(h-0.5)+'" x2="'+w+'" y2="'+(h-0.5)+'" stroke="#CCA976"/></svg><div class="ax"><span>'+(s[0]?s[0].day:'')+'</span><span>Busiest day: '+max+'</span><span>'+(s.length?s[s.length-1].day:'')+'</span></div>';
-});
-var D='',seq=0;
-function load(){var q=document.getElementById('q').value.trim(),my=++seq;
- get('/api/dash/entrants?q='+encodeURIComponent(q)+'&d='+encodeURIComponent(D)).then(function(j){if(my!==seq)return;
-  document.getElementById('cnt').textContent=j.rows.length+(j.rows.length===400?'+':'')+' shown';
-  document.getElementById('rows').innerHTML=j.rows.map(function(r){return '<tr class="rw" data-bib="'+r.bib+'"><td class="b">'+r.bib+'</td><td><strong>'+esc(r.name)+'</strong>'+(r.demo?'<span class="pill">New</span>':'')+'</td><td>'+r.distance+'</td><td class="hide">'+esc(r.gender)+'</td><td class="hide">'+esc(r.age)+'</td><td class="hide">'+esc(r.entered)+'</td><td>'+esc(r.result||'Entered')+'</td></tr>';}).join('');});}
-document.getElementById('q').addEventListener('input',load);
-document.querySelectorAll('[data-d]').forEach(function(b){b.addEventListener('click',function(){document.querySelectorAll('[data-d]').forEach(function(x){x.classList.remove('on');});b.classList.add('on');D=b.dataset.d;load();});});
-load();
-var dr=document.getElementById('dr');
-document.getElementById('rows').addEventListener('click',function(e){var tr=e.target.closest('tr[data-bib]');if(!tr)return;
- get('/api/dash/person/'+tr.dataset.bib).then(function(j){if(!j.ok)return;var p=j.person;
-  var rows=[['Race number',p.bib],['Distance',p.distance+' ($'+p.price+')'],['Gender',p.gender],['Age group',p.age],['Email',p.email||'–'],['Mobile',p.phone||'–'],['Entered',p.entered],['Where from',p.source],['Result',p.status==='FIN'?p.time:(p.status==='ENTERED'||p.status==='DNS'?'Entered':p.status)]];
-  dr.innerHTML=(p.photo?'<div class="pic" style="background-image:url(\\''+p.photo+'\\')"></div>':'')+'<div class="in"><button class="btn btn-line" id="dx" type="button" style="float:right">Close</button><h2>'+esc(p.name)+'</h2><dl>'+rows.map(function(r){return '<dt>'+esc(r[0])+'</dt><dd>'+esc(r[1])+'</dd>';}).join('')+'</dl><a class="btn btn-gold" href="/results/'+p.bib+'" target="_blank">Open their results page &rarr;</a></div>';
-  dr.classList.add('on');document.getElementById('dx').onclick=function(){dr.classList.remove('on');};});});
-`;
-  return pageShell('Dashboard', body, '/dashboard', script);
-}
-
 // ---- Sign up
-function pageSignUp() {
+function ilSignUp(PR) {
   const card = (k) => {
-    const d = DISTANCES[k];
+    const d = IL_DIST[k];
+    const price = PR[k];
     return `<div class="card"><div class="pic" style="background-image:url('${d.img}')"><span class="bebas">${d.label}</span></div><div class="in">
-<div class="tag">${esc(d.tag)}</div><div class="loc">${esc(d.startPlace)}</div><p style="margin:0">${esc(d.blurb)}</p>
-<div class="facts"><div><b>$${d.price}</b>Entry</div><div><b>${d.start}</b>Start</div><div><b>${d.cutoff}</b>Cut-off</div><div><b>${d.gain}</b>Climb</div></div></div></div>`;
+<div class="tag">${ilEsc(d.tag)}</div><div class="loc">${ilEsc(d.startPlace)}</div><p style="margin:0">${ilEsc(d.blurb)}</p>
+<div class="facts"><div><b>$${price}</b>Entry</div><div><b>${d.start}</b>Start</div><div><b>${d.cutoff}</b>Cut-off</div><div><b>${d.gain}</b>Climb</div></div></div></div>`;
   };
   const distBtn = (k) => {
-    const d = DISTANCES[k];
-    return `<button type="button" class="choice" data-dist="${k}"><span class="price">$${d.price}</span>${d.label}<small>${d.start} start · ${esc(d.startPlace)} · ${d.level}</small></button>`;
+    const d = IL_DIST[k];
+    return `<button type="button" class="choice" data-dist="${k}"><span class="price">$${PR[k]}</span>${d.label}<small>${d.start} start · ${ilEsc(d.startPlace)} · ${d.level}</small></button>`;
   };
   const ageBtns = AGE_GROUPS.map((a) => `<button type="button" class="choice" data-age="${a}">${a}</button>`).join('');
-  const gBtns = Object.keys(GENDERS).map((g) => `<button type="button" class="choice" data-gender="${g}">${GENDERS[g]}</button>`).join('');
-  const dial = COUNTRIES.map(([c, n]) => `<option value="${n}">${c} +${n}</option>`).join('');
+  const gBtns = ['Male', 'Female', 'X'].map((g) => `<button type="button" class="choice" data-gender="${g}">${g}</button>`).join('');
+  const dial = IL_COUNTRIES.map(([c, n]) => `<option value="${n}">${c} +${n}</option>`).join('');
   const body = `
-<section class="hero" style="background-image:url('${IMG.hero}')"><div class="wrap">
-<h1>${esc(EVENT.name)} ${EVENT.year}</h1><div class="rule"></div>
+<section class="hero" style="background-image:url('${IL_IMG.hero}')"><div class="wrap">
+<h1>${ilEsc(IL.name)} ${IL.year}</h1><div class="rule"></div>
 <p>Where the ocean meets the ridge.<br>Two courses. One unforgettable day.<br>A community adventure for every runner.</p>
 <div class="btns"><a class="btn btn-gold" href="#enter">Sign up</a><a class="btn btn-outline" href="/results">Race results</a></div>
 </div></section>
 <section class="strip"><div class="wrap">
-<div class="it">${ICON.map}<div><b>Two courses</b><span>6KM &amp; 19KM</span></div></div>
-<div class="it">${ICON.peak}<div><b>Coast to ridge</b><span>Ocean views. Ridge trails.<br>Pure Illawarra.</span></div></div>
-<div class="it">${ICON.cal}<div><b>${EVENT.dateShort.split(' ')[0]}</b><span>${EVENT.dateShort.split(' ').slice(1).join(' ')} ${EVENT.year}</span></div></div>
+<div class="it">${IL_ICON.map}<div><b>Two courses</b><span>6KM &amp; 19KM</span></div></div>
+<div class="it">${IL_ICON.peak}<div><b>Coast to ridge</b><span>Ocean views. Ridge trails.<br>Pure Illawarra.</span></div></div>
+<div class="it">${IL_ICON.cal}<div><b>${IL.dateShort.split(' ')[0]}</b><span>${IL.dateShort.split(' ').slice(1).join(' ')} ${IL.year}</span></div></div>
 </div></section>
 <section class="band"><div class="wrap">
 <h2 class="h-dark">Choose your adventure</h2><div class="rule"></div>
 <p class="lead">From a fast and scenic 6km to a rugged 19km adventure, there's a course for every runner. Both events finish together at Hopetoun Park, Bulli Tops. The event is capped because of the trail location.</p>
-<div class="cards">${card('6KM')}${card('19KM')}</div>
+<div class="cards">${card('6')}${card('19')}</div>
 </div></section>
 <section class="band alt"><div class="wrap">
 <h2 class="h-dark">Race day</h2><div class="rule"></div>
@@ -878,7 +6359,7 @@ function pageSignUp() {
 <h2 class="h-dark">Sign up</h2><div class="rule"></div>
 <div class="form" id="form">
 <div class="err" id="err"></div>
-<div class="step"><h3>1. Your distance</h3><div class="dist">${DIST_ORDER.map(distBtn).join('')}</div>
+<div class="step"><h3>1. Your distance</h3><div class="dist">${IL_ORDER.map(distBtn).join('')}</div>
 <div class="hint" id="gear"></div></div>
 <div class="step"><h3>2. Who is running</h3>
 <div class="row2"><div><label class="f" for="fn">First name</label><input class="t" id="fn" autocomplete="given-name"></div>
@@ -896,7 +6377,7 @@ function pageSignUp() {
 <div class="done" id="done"></div>
 </div></section>`;
   const script = `
-var GEAR=${JSON.stringify(Object.fromEntries(Object.entries(DISTANCES).map(([k, d]) => [k, { price: d.price, gear: d.gear, start: d.start, place: d.startPlace }])))};
+var GEAR=${JSON.stringify(Object.fromEntries(Object.entries(IL_DIST).map(([k, d]) => [k, { label: d.label, price: PR[k], gear: d.gear, start: d.start, place: d.startPlace }])))};
 var S={distance:null,gender:null,age:null};
 function $(i){return document.getElementById(i);}
 function pick(attr,key){document.querySelectorAll('['+attr+']').forEach(function(b){b.addEventListener('click',function(){
@@ -917,21 +6398,21 @@ $('go').addEventListener('click',function(){
   if(!j.ok){$('err').textContent=j.error||'Something went wrong.';$('err').style.display='block';b.disabled=false;b.textContent='Sign up';return;}
   var g=GEAR[j.distance];
   $('form').style.display='none';var d=$('done');d.style.display='block';
-  d.innerHTML='<h2>You\\'re in, '+esc(j.fname)+'</h2><div class="rule"></div><p class="bebas" style="color:var(--gold);letter-spacing:3px;font-size:20px;margin:0">Race number</p><div class="bib">'+j.bib+'</div>'+
-  '<p>'+j.distance+' · ${EVENT.dateLong} · '+g.start+' start, '+esc(g.place)+'</p>'+
-  '<p>'+(j.emailed?'Your confirmation is on its way to <strong>'+esc(j.email)+'</strong>.':esc(j.emailNote||'No email was sent.'))+'</p>'+
+  d.innerHTML='<h2>You\\'re in, '+ilEsc(j.fname)+'</h2><div class="rule"></div><p class="bebas" style="color:var(--gold);letter-spacing:3px;font-size:20px;margin:0">Race number</p><div class="bib">'+j.bib+'</div>'+
+  '<p>'+g.label+' · ${IL.dateLong} · '+g.start+' start, '+ilEsc(g.place)+'</p>'+
+  '<p>'+(j.emailed?'Your confirmation is on its way to <strong>'+ilEsc(j.email)+'</strong>.':ilEsc(j.emailNote||'No email was sent.'))+'</p>'+
   '<div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:22px"><a class="btn btn-gold" href="/lookup?q='+j.bib+'">Find my entry</a><a class="btn btn-outline" href="/">Sign up someone else</a></div>';
   d.scrollIntoView({behavior:'smooth',block:'start'});
  }).catch(function(){$('err').textContent='Could not reach the server. Try again.';$('err').style.display='block';b.disabled=false;b.textContent='Sign up';});
 });
-function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function ilEsc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 `;
-  return pageShell('Sign up', body, '/', script);
+  return ilShell('Sign up', body, '/', script);
 }
 
 // ---- Lookup (1.2: photo banner, photo cards)
-function pageLookup() {
-  const body = `<section class="lk-hero" style="background-image:url('${IMG.c19}')"><div class="wrap">
+function ilLookup() {
+  const body = `<section class="lk-hero" style="background-image:url('${IL_IMG.c19}')"><div class="wrap">
 <h1>Find an entry</h1><div class="rule"></div>
 <p>Search by name or race number. Results appear as you type.</p>
 <div class="lk-box"><svg viewBox="0 0 512 512" aria-hidden="true"><path d="M416 208c0 45.9-14.9 88.3-40 122.7L502.6 457.4c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L330.7 376c-34.4 25.2-76.8 40-122.7 40C93.1 416 0 322.9 0 208S93.1 0 208 0S416 93.1 416 208zM208 352a144 144 0 1 0 0-288 144 144 0 1 0 0 288z"/></svg>
@@ -944,12 +6425,12 @@ function pageLookup() {
 </div></section>`;
   const script = `
 var q=document.getElementById('q'),list=document.getElementById('list'),cnt=document.getElementById('cnt'),empty=document.getElementById('empty'),seq=0;
-function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function ilEsc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 function card(r){
  var pic=r.photo?'<div class="lk-pic" style="background-image:url(\\''+r.photo+'\\')"></div>':'<div class="lk-pic none"><span>'+r.bib+'</span></div>';
  var res=r.status==='FIN'?'<div class="lk-time">'+r.time+'</div>':r.status==='DNF'?'<div class="lk-time dim">DNF</div>':'<div class="lk-time dim">Entered</div>';
  return '<a class="lk-card" href="/results/'+r.bib+'">'+pic+'<div class="lk-body"><div class="lk-top"><span class="lk-bib">'+r.bib+'</span><span class="lk-dist">'+r.distance+'</span></div>'+
-  '<div class="lk-name">'+esc(r.name)+'</div><div class="lk-meta">'+esc([r.gender,r.age].filter(Boolean).join(' · '))+'</div>'+res+'<div class="lk-go">View &rarr;</div></div></a>';}
+  '<div class="lk-name">'+ilEsc(r.name)+'</div><div class="lk-meta">'+ilEsc([r.gender,r.age].filter(Boolean).join(' · '))+'</div>'+res+'<div class="lk-go">View &rarr;</div></div></a>';}
 function go(){var v=q.value.trim(),my=++seq;history.replaceState(null,'',v?'/lookup?q='+encodeURIComponent(v):'/lookup');
  if(!v){list.innerHTML='';cnt.textContent='';empty.style.display='block';return;}
  empty.style.display='none';
@@ -960,38 +6441,38 @@ q.addEventListener('input',go);
 document.querySelectorAll('[data-try]').forEach(function(a){a.addEventListener('click',function(e){e.preventDefault();q.value=a.dataset.try;go();q.focus();});});
 var pre=new URLSearchParams(location.search).get('q');if(pre){q.value=pre;go();}
 `;
-  return pageShell('Lookup', body, '/lookup', script);
+  return ilShell('Lookup', body, '/lookup', script);
 }
 
 // ---- Results
-function pageResults() {
-  const tabs = DIST_ORDER.map((d, i) => `<button type="button" class="choice${i === 0 ? ' on' : ''}" data-tab="${d}">${d}</button>`).join('');
+function ilResults() {
+  const tabs = IL_ORDER.map((d, i) => `<button type="button" class="choice${i === 0 ? ' on' : ''}" data-tab="${d}">${IL_DIST[d].label}</button>`).join('');
   const body = `<section class="band"><div class="wrap">
 <h1 class="h-dark">Results</h1><div class="rule"></div>
 <div class="tabs">${tabs}<input class="t" id="f" placeholder="Filter by name" style="max-width:260px;margin-left:auto"></div>
 <div id="out"><p>Loading…</p></div>
 </div></section>`;
   const script = `
-var D=null,T='${DIST_ORDER[0]}';
-function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+var D=null,T='${IL_ORDER[0]}';
+function ilEsc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 function draw(){if(!D)return;var f=document.getElementById('f').value.trim().toLowerCase(),d=D.distances[T];
  var rows=d.finishers.filter(function(r){return !f||r.name.toLowerCase().indexOf(f)>=0||String(r.bib)===f;});
  var h='<table class="res"><thead><tr><th>Place</th><th>Name</th><th class="hide">Bib</th><th class="hide">Gender</th><th class="hide">Age</th><th style="text-align:right">Time</th></tr></thead><tbody>'+
- rows.map(function(r){return '<tr class="rw" data-bib="'+r.bib+'"><td class="p">'+r.place+'</td><td><strong>'+esc(r.name)+'</strong></td><td class="hide">'+r.bib+'</td><td class="hide">'+(r.gender==='M'?'Male':r.gender==='F'?'Female':'X')+' '+r.gPlace+'</td><td class="hide">'+esc(r.age||'')+'</td><td class="tm">'+r.time+'</td></tr>';}).join('')+'</tbody></table>';
+ rows.map(function(r){return '<tr class="rw" data-bib="'+r.bib+'"><td class="p">'+r.place+'</td><td><strong>'+ilEsc(r.name)+'</strong></td><td class="hide">'+r.bib+'</td><td class="hide">'+r.gender+' '+r.gPlace+'</td><td class="hide">'+ilEsc(r.age||'')+'</td><td class="tm">'+r.time+'</td></tr>';}).join('')+'</tbody></table>';
  var dn=d.dnf.filter(function(r){return !f||r.name.toLowerCase().indexOf(f)>=0;});
- if(dn.length)h+='<p class="bebas" style="font-size:20px;letter-spacing:2px;margin:28px 0 6px">Did not finish</p><p>'+dn.map(function(r){return '<a href="/results/'+r.bib+'">'+esc(r.name)+'</a>';}).join(' · ')+'</p>';
+ if(dn.length)h+='<p class="bebas" style="font-size:20px;letter-spacing:2px;margin:28px 0 6px">Did not finish</p><p>'+dn.map(function(r){return '<a href="/results/'+r.bib+'">'+ilEsc(r.name)+'</a>';}).join(' · ')+'</p>';
  document.getElementById('out').innerHTML=rows.length||dn.length?h:'<p>Nobody matches.</p>';}
 document.querySelectorAll('[data-tab]').forEach(function(b){b.addEventListener('click',function(){document.querySelectorAll('[data-tab]').forEach(function(x){x.classList.remove('on');});b.classList.add('on');T=b.dataset.tab;draw();});});
 document.getElementById('f').addEventListener('input',draw);
 document.getElementById('out').addEventListener('click',function(e){var tr=e.target.closest('tr[data-bib]');if(tr)location.href='/results/'+tr.dataset.bib;});
 fetch('/api/results').then(function(r){return r.json();}).then(function(j){D=j;draw();});
 `;
-  return pageShell('Results', body, '/results', script);
+  return ilShell('Results', body, '/results', script);
 }
 
 // ---- One runner
-function pageRunner(bib) {
-  const body = `<section class="runner-hero" id="hero"><div class="wrap"><div class="sub" id="sub">Race number ${esc(bib)}</div><h1 id="nm">Loading…</h1></div></section>
+function ilRunner(bib) {
+  const body = `<section class="runner-hero" id="hero"><div class="wrap"><div class="sub" id="sub">Race number ${ilEsc(bib)}</div><h1 id="nm">Loading…</h1></div></section>
 <section class="band"><div class="wrap">
 <div class="stats" id="stats"></div>
 <h2 class="h-dark" style="margin-top:46px" id="ph-h">Photos</h2><div class="rule"></div>
@@ -1000,8 +6481,8 @@ function pageRunner(bib) {
 </div></section>
 <div class="viewer" id="vw"><button class="btn btn-gold x" id="vx" type="button">Close</button><img id="vi" alt=""></div>`;
   const script = `
-function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
-fetch('/api/runner/${esc(bib)}').then(function(r){return r.json();}).then(function(j){
+function ilEsc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+fetch('/api/runner/${ilEsc(bib)}').then(function(r){return r.json();}).then(function(j){
  if(!j.ok){document.getElementById('nm').textContent=j.error;return;}
  document.getElementById('nm').textContent=j.name;
  document.getElementById('sub').textContent=j.distance+' · Race number '+j.bib;
@@ -1010,14 +6491,49 @@ fetch('/api/runner/${esc(bib)}').then(function(r){return r.json();}).then(functi
   :j.status==='DNF'?[['Result','DNF'],['Distance',j.distance],['Gender',j.gender],['Age group',j.age]]
   :j.status==='ENTERED'||j.status==='DNS'?[['Status','Entered'],['Distance',j.distance],['Gender',j.gender],['Age group',j.age]]
   :[['Result',j.status],['Distance',j.distance],['Gender',j.gender],['Age group',j.age]];
- document.getElementById('stats').innerHTML=st.map(function(s){return '<div><small>'+esc(s[0])+'</small><b>'+esc(s[1]||'–')+'</b></div>';}).join('');
+ document.getElementById('stats').innerHTML=st.map(function(s){return '<div><small>'+ilEsc(s[0])+'</small><b>'+ilEsc(s[1]||'–')+'</b></div>';}).join('');
  var g=document.getElementById('gal');
  if(!j.photos.length){document.getElementById('ph-h').style.display='none';g.innerHTML='<p>No photos for this runner.</p>';return;}
- g.innerHTML=j.photos.map(function(p){return '<button type="button" data-src="'+p.src+'"><img loading="lazy" src="'+p.src+'" alt="'+esc(j.name)+'"></button>';}).join('');
+ g.innerHTML=j.photos.map(function(p){return '<button type="button" data-src="'+p.src+'"><img loading="lazy" src="'+p.src+'" alt="'+ilEsc(j.name)+'"></button>';}).join('');
  g.addEventListener('click',function(e){var b=e.target.closest('[data-src]');if(!b)return;document.getElementById('vi').src=b.dataset.src;document.getElementById('vw').style.display='flex';});
 });
 document.getElementById('vx').addEventListener('click',function(){document.getElementById('vw').style.display='none';});
 document.getElementById('vw').addEventListener('click',function(e){if(e.target.id==='vw')this.style.display='none';});
 `;
-  return pageShell('Results', body, '/results', script);
+  return ilShell('Results', body, '/results', script);
 }
+
+// ------------------------------------------------------------------ FRONT DOOR
+const IL_OFF = /^\/(api\/checkout|api\/shopify(\/.*)?|api\/manage(\/.*)?|manage|embed(\/.*)?|thanks|dashboard\/classic)$/;
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    const p = url.pathname.replace(/\/+$/, '') || '/';
+    try {
+      await ilReady(env);
+      if (IL_OFF.test(p)) return new Response('Not found', { status: 404 });
+      if (request.method === 'GET' || request.method === 'HEAD') {
+        if (p === '/') return await ilSignUpResponse(request, env, url, ctx);
+        if (p === '/lookup') return ilHtml(ilLookup());
+        if (p === '/results') return ilHtml(ilResults());
+        const rb = p.match(/^\/results\/(\d+)$/);
+        if (rb) return ilHtml(ilRunner(rb[1]));
+        if (p === '/logo.png') return await ilLogo(env);
+        const ph = p.match(/^\/photo\/(\d+)\/([A-Za-z0-9_-]+)$/);
+        if (ph) return await ilPhoto(env, ph[1], ph[2]);
+        if (p === '/api/health') return json(await ilHealth(env));
+        if (p === '/api/lookup') return json(await ilLookupApi(env, url.searchParams.get('q') || ''));
+        if (p === '/api/results') return json(await ilResultsApi(env));
+        const ar = p.match(/^\/api\/runner\/(\d+)$/);
+        if (ar) return json(await ilRunnerApi(env, ar[1]));
+      }
+      if (request.method === 'OPTIONS' && p === '/api/logo') return new Response(null, { headers: IL_CORS });
+      if (request.method === 'POST' && p === '/api/logo') return await ilLogoUpload(env, request);
+      if (request.method === 'POST' && p === '/api/enter') return json(await ilEnter(env, request, await request.json().catch(() => ({}))));
+    } catch (err) {
+      return json({ ok: false, error: 'Something went wrong: ' + String((err && err.message) || err) }, 500);
+    }
+    return RUN21_BASE.fetch(request, env, ctx);   // the dashboard and everything else of RUN21SYD's
+  },
+};

@@ -1,6 +1,8 @@
 # Illawarra Escarpment Traverse — illawarra.364.digital
 
-Build 017 · ILLA · 2027 · DEMO. A sandbox registration site for a meeting
+Build 017 · ILLA · 2027 · DEMO. From 017-2.0 the Worker is the RUN21SYD (009)
+file forked, so the dashboard is RUN21SYD's full one (Season, Entries, Numbers,
+Pricing, Discounts, Bank account, Campaigns, Settings). A sandbox registration site for a meeting
 (Friday 4 December 2026, 9am Sydney time). Nothing is sold.
 Claude commits -> GitHub -> Cloudflare builds and deploys.
 
