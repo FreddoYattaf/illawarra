@@ -18,9 +18,11 @@
  * (read only) · REG_DB run21syd (read only) · service TIMING run21syd-timing-2026.
  * Secrets: DASH_PASSWORD, RESEND_API_KEY.
  */
-const BUILD = '017-2.0';
+const BUILD = '017-2.1';
 /*
  * CHANGELOG (newest first, old entries never edited)
+ *   017-2.1  2 Dec 2026  Dashboard in the Traverse's colours (green, bronze-gold,
+ *                        stone) instead of 364 red. Same menu and screens.
  *   017-2.0  2 Dec 2026  Full RUN21SYD dashboard: the Worker is now the
  *                        RUN21SYD file with this event's config and the demo
  *                        pages on top. Data moved to RUN21SYD's tables.
@@ -3932,7 +3934,9 @@ const ndCents = (c) => '$' + ((Number(c) || 0) / 100).toLocaleString('en-AU', { 
 
 // ── the look (fixed at Red, as the 364 admin standard) ─────────────────────
 function ndThemeVars() {
-  const h = { menu: '#7a1712', accent: '#dc291e', inside: '#fbf2f1', line: '#f0cdca', shadow: 'rgba(220,41,30,.28)' };
+  // 017-2.1: the Traverse's own colours — dark forest green menu, bronze-gold
+  // accent (deep enough for white text), stone inside. Side menu and screens unchanged.
+  const h = { menu: '#222921', accent: '#8f6c3a', inside: '#f5f3ee', line: '#e2dacb', shadow: 'rgba(34,41,33,.22)' };
   return ':root{--page:' + h.inside + ';--card:#ffffff;--raised:#ffffff;--line:' + h.line + ';--ink:#000000;--dim:#6b6b6b' +
     ';--menu:' + h.menu + ';--accent:' + h.accent + ';--accent-dk:' + h.menu + ';--accent-tn:' + h.inside +
     ';--focus:#12915a;--focus-dk:#0b6b41;--focus-tn:#e6f5ec' +
