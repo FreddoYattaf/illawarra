@@ -18,9 +18,13 @@
  * (read only) · REG_DB run21syd (read only) · service TIMING run21syd-timing-2026.
  * Secrets: DASH_PASSWORD, RESEND_API_KEY.
  */
-const BUILD = '017-2.1';
+const BUILD = '017-2.2';
 /*
  * CHANGELOG (newest first, old entries never edited)
+ *   017-2.2  2 Dec 2026  Photos in the dashboard: a Photos screen (Entries group) with
+ *                        every Race 1 runner's photos, live search and distance
+ *                        buttons; and each runner's photos inside their details
+ *                        on the Entries screen.
  *   017-2.1  2 Dec 2026  Dashboard in the Traverse's colours (green, bronze-gold,
  *                        stone) instead of 364 red. Same menu and screens.
  *   017-2.0  2 Dec 2026  Full RUN21SYD dashboard: the Worker is now the
@@ -3785,7 +3789,7 @@ const EMBED_ALLOW = [];
 const ND = { cookie: 'r21_dash', days: 14, visit: 'r21sid', door: 'r21door' };
 
 const ND_GROUPS = [
-  ['Entries', [['season', 'Season'], ['entries', 'Entries'], ['numbers', 'Numbers']]],
+  ['Entries', [['season', 'Season'], ['entries', 'Entries'], ['numbers', 'Numbers'], ['photos', 'Photos']]],   // 017: Photos
   ['Events', [['pricing', 'Pricing'], ['discounts', 'Discounts']]],
   ['Money', [['bank', 'Bank account']]],
   ['Talking to people', [['campaigns', 'Campaigns']]],
@@ -4560,6 +4564,23 @@ function ndEntriesScript(D) {
       (live ? '<button type="button" class="b acc" id="wd">Withdraw from ' + escH(s.raceName) + '</button>' : '') +
       '<button type="button" class="b plain" id="cl">Close</button></div></div>';
     slot.innerHTML = h;
+    // 017: the runner's photos and result, under their details.
+    if (s.bib !== '' && s.bib != null) {
+      var phBox = document.createElement('div');
+      phBox.style.cssText = 'margin-top:14px;padding-top:12px;border-top:1px solid var(--line)';
+      phBox.innerHTML = '<div style="font-size:12.5px;font-weight:600;color:var(--dim)">Loading photos…</div>';
+      slot.querySelector('.epanel').appendChild(phBox);
+      fetch('/api/runner/' + encodeURIComponent(s.bib), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
+        if (!j || !j.ok) { phBox.innerHTML = ''; return; }
+        var res = j.status === 'FIN' ? (j.time + ' · ' + j.place + ' of ' + j.of + ' overall · ' + j.gender + ' ' + j.gPlace) : (j.status === 'DNF' ? 'Did not finish' : 'No result yet');
+        var head = '<div class="flex" style="justify-content:space-between;align-items:baseline"><span style="font-family:\'Bebas Neue\',Impact,sans-serif;font-size:22px;letter-spacing:1px;color:var(--accent)">Photos (' + j.photos.length + ')</span>' +
+          '<span style="font-size:13px;font-weight:600">' + escH(res) + ' · <a href="/results/' + j.bib + '" target="_blank" rel="noopener" style="color:var(--accent)">Their page ↗</a></span></div>';
+        var grid = j.photos.length ? '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px;margin-top:8px">' + j.photos.map(function (ph) {
+          return '<a href="' + ph.src + '" target="_blank" rel="noopener" style="display:block;aspect-ratio:1;background:#ddd url(' + ph.src + ') center/cover;border-radius:3px"></a>'; }).join('') + '</div>'
+          : '<div style="font-size:13px;margin-top:6px">No photos for this runner.</div>';
+        phBox.innerHTML = head + grid;
+      }).catch(function () { phBox.innerHTML = ''; });
+    }
     var pick = function (boxId, set) {
       Array.prototype.forEach.call(slot.querySelectorAll('#' + boxId + ' .pill'), function (b) {
         b.onclick = function () {
@@ -5530,6 +5551,7 @@ async function ndRoute(request, env, url, path, origin) {
     case 'campaigns': return html(await ndCampaigns(env, origin));
     case 'settings': return html(await ndSettings(env, origin));
     case 'bank': return html(await ndBank(env));
+    case 'photos': return html(await ilDashPhotos(env));   // 017
     default: return new Response('', { status: 302, headers: { location: '/dashboard' } });
   }
 }
@@ -6505,6 +6527,77 @@ document.getElementById('vx').addEventListener('click',function(){document.getEl
 document.getElementById('vw').addEventListener('click',function(e){if(e.target.id==='vw')this.style.display='none';});
 `;
   return ilShell('Results', body, '/results', script);
+}
+
+// ------------------------------------------------------------------ DASHBOARD › PHOTOS (017-2.2)
+// Every Race 1 runner who has photos, with a count, live search and distance
+// buttons. Tap a runner to see all their photos; tap a photo to see it large.
+async function ilDashPhotos(env) {
+  const rows = await all(env, IL_ROWS + ' AND r.thumb IS NOT NULL ORDER BY s.bib');
+  let counts = {};
+  try {
+    const c = (await env.TIMING_DB.prepare(
+      'SELECT r.bib, COUNT(DISTINCT r.frame_id) AS n FROM tm_reads r JOIN tm_frames f ON f.id = r.frame_id WHERE f.r2_key IS NOT NULL AND COALESCE(r.ignored, 0) = 0 AND r.orphan IS NULL GROUP BY r.bib'
+    ).all()).results || [];
+    c.forEach((x) => { counts[String(x.bib)] = x.n; });
+  } catch (_) { counts = {}; }
+  const data = {
+    dists: IL_ORDER.map((d) => ({ id: d, label: IL_DIST[d].label })),
+    rows: rows.map((r) => ({ bib: r.bib, name: r.fname + ' ' + r.lname, d: r.distance, dl: (IL_DIST[r.distance] || {}).label || r.distance,
+      thumb: '/photo/' + r.bib + '/' + r.thumb, n: counts[String(r.bib)] || 0, time: r.status === 'FIN' ? ilTime(r.time_ms) : (r.status === 'DNF' ? 'DNF' : '') })),
+  };
+  const total = data.rows.reduce((a, r) => a + r.n, 0);
+  const inner =
+    '<div class="card" style="display:flex;flex-direction:column;gap:10px">' +
+    '<div style="font-size:13px;font-weight:500">' + data.rows.length + ' runners with photos · ' + total.toLocaleString('en-AU') + ' photos from the cameras on course. Each runner only ever sees their own.</div>' +
+    '<div class="flex" style="gap:8px;flex-wrap:wrap"><input id="pq" placeholder="Search name or race number" autocomplete="off" style="flex:1;min-width:220px">' +
+    '<span id="pd"><button type="button" class="pill on" data-d="">All</button>' + data.dists.map((d) => '<button type="button" class="pill" data-d="' + d.id + '">' + esc(d.label) + '</button>').join('') + '</span></div>' +
+    '<div id="pc" style="font-size:12.5px;font-weight:600;color:var(--dim)"></div>' +
+    '<div id="pg" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px"></div></div>' +
+    '<div id="pv" style="position:fixed;inset:0;background:rgba(15,18,14,.9);z-index:60;display:none;overflow:auto;padding:24px"></div>';
+  return ndShell('photos', 'Photos', inner, ndWith(ilDashPhotosScript, data));
+}
+function ilDashPhotosScript(D) {
+  var D_ = '', grid = $('pg'), view = $('pv');
+  function draw() {
+    var q = $('pq').value.trim().toLowerCase();
+    var rows = D.rows.filter(function (r) { return (!D_ || r.d === D_) && (!q || r.name.toLowerCase().indexOf(q) >= 0 || String(r.bib).indexOf(q) === 0); });
+    $('pc').textContent = rows.length + ' shown';
+    grid.innerHTML = rows.map(function (r) {
+      return '<button type="button" data-bib="' + r.bib + '" style="text-align:left;border:1px solid var(--line);background:#fff;padding:0;cursor:pointer;border-radius:3px;overflow:hidden">' +
+        '<div style="aspect-ratio:4/3;background:#ddd url(' + r.thumb + ') center/cover"></div>' +
+        '<div style="padding:8px 10px"><div style="display:flex;justify-content:space-between;align-items:baseline"><span style="font-family:\'Bebas Neue\',Impact,sans-serif;font-size:22px;color:var(--accent)">' + r.bib + '</span>' +
+        '<span style="font-size:12px;font-weight:600">' + escH(r.dl) + '</span></div>' +
+        '<div style="font-weight:600;font-size:13.5px;line-height:1.3">' + escH(r.name) + '</div>' +
+        '<div style="font-size:12px;color:var(--dim)">' + r.n + ' photo' + (r.n === 1 ? '' : 's') + (r.time ? ' · ' + escH(r.time) : '') + '</div></div></button>';
+    }).join('');
+  }
+  function open(bib) {
+    view.style.display = 'block';
+    view.innerHTML = '<div style="color:#fff">Loading…</div>';
+    fetch('/api/runner/' + bib, { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
+      view.innerHTML = '<div style="max-width:1100px;margin:0 auto">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px">' +
+        '<div style="color:#fff"><div style="font-family:\'Bebas Neue\',Impact,sans-serif;font-size:34px;letter-spacing:1px;line-height:1">' + escH(j.name) + '</div>' +
+        '<div style="font-size:13px;opacity:.85">' + escH(j.distance) + ' · Race number ' + j.bib + (j.time ? ' · ' + escH(j.time) : '') + ' · ' + j.photos.length + ' photos</div></div>' +
+        '<div class="flex"><a class="b acc" href="/results/' + j.bib + '" target="_blank" rel="noopener">Their page ↗</a><button type="button" class="b plain" id="pvx">Close</button></div></div>' +
+        '<img id="pvbig" src="' + (j.hero || (j.photos[0] || {}).src || '') + '" style="display:block;max-width:100%;max-height:62vh;margin:0 auto 14px;border-radius:3px">' +
+        '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px">' + j.photos.map(function (p) {
+          return '<button type="button" data-src="' + p.src + '" style="aspect-ratio:1;border:0;padding:0;cursor:pointer;background:#333 url(' + p.src + ') center/cover;border-radius:3px"></button>'; }).join('') + '</div></div>';
+      $('pvx').onclick = function () { view.style.display = 'none'; };
+    });
+  }
+  grid.onclick = function (e) { var b = e.target.closest('[data-bib]'); if (b) open(b.getAttribute('data-bib')); };
+  view.onclick = function (e) {
+    var t = e.target.closest('[data-src]'); if (t) { $('pvbig').src = t.getAttribute('data-src'); return; }
+    if (e.target === view) view.style.display = 'none';
+  };
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') view.style.display = 'none'; });
+  $('pq').addEventListener('input', draw);
+  Array.prototype.forEach.call(document.querySelectorAll('#pd .pill'), function (b) {
+    b.onclick = function () { Array.prototype.forEach.call(document.querySelectorAll('#pd .pill'), function (x) { x.classList.toggle('on', x === b); }); D_ = b.getAttribute('data-d'); draw(); };
+  });
+  draw();
 }
 
 // ------------------------------------------------------------------ FRONT DOOR
