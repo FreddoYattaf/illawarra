@@ -41,9 +41,12 @@
  * BUILD stamp below is reported by /api/health. Bump it on every change.
  */
 
-const BUILD = '017-1.2';
+const BUILD = '017-1.3';
 /*
  * CHANGELOG (newest first, old entries never edited)
+ *   017-1.3  2 Dec 2026  Logo as a cropped PNG served from /logo.png (stored once in
+ *                        meta.logo_png). Gmail mangled their .webp logo, and the
+ *                        .webp has wide empty margins that made it look small.
  *   017-1.2  2 Dec 2026  Lookup redesigned: photo banner with the search box on it,
  *                        and each result card carries the runner's own Race 1
  *                        photo (results.thumb), race number, distance and time.
@@ -133,6 +136,7 @@ export default {
         const rb = p.match(/^\/results\/(\d+)$/);
         if (rb) return html(pageRunner(rb[1]));
         if (p === '/api/health') return json(await health(env));
+        if (p === '/logo.png') return await logoPng(env);
         if (p === '/api/lookup') return json(await apiLookup(env, url.searchParams.get('q') || ''));
         if (p === '/api/results') return json(await apiResults(env));
         const ar = p.match(/^\/api\/runner\/(\d+)$/);
@@ -140,6 +144,8 @@ export default {
         const ph = p.match(/^\/photo\/(\d+)\/([A-Za-z0-9_-]+)$/);
         if (ph) return await photo(env, ph[1], ph[2]);
       }
+      if (request.method === 'OPTIONS' && p === '/api/logo') return new Response(null, { headers: CORS });
+      if (request.method === 'POST' && p === '/api/logo') return await logoUpload(env, request);
       if (request.method === 'POST' && p === '/api/enter') return json(await apiEnter(env, await request.json().catch(() => ({}))));
       return html(pageShell('Not found', '<section class="band"><div class="wrap"><h1 class="h-dark">Page not found</h1><p><a class="btn btn-line" href="/">Back to sign up</a></p></div></section>', ''), 404);
     } catch (err) {
@@ -282,7 +288,7 @@ async function sendConfirmation(env, e) {
   const body = `<!doctype html><html><body style="margin:0;background:#ECE9E4;font-family:Poppins,Arial,sans-serif;color:#222921">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#ECE9E4;padding:24px 0"><tr><td align="center">
 <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#ffffff">
-<tr><td style="background:#222921;padding:22px 28px"><img src="${IMG.logo}" alt="${esc(EVENT.name)}" height="56" style="display:block;height:56px"></td></tr>
+<tr><td style="background:#222921;padding:22px 28px"><img src="https://illawarra.364.digital/logo.png" alt="${esc(EVENT.name)}" width="107" height="70" style="display:block;width:107px;height:70px;border:0"></td></tr>
 <tr><td style="padding:30px 28px 8px">
 <div style="font-family:'Bebas Neue',Impact,Arial,sans-serif;font-size:34px;letter-spacing:2px;color:#0A0804;line-height:1.1">YOU'RE IN, ${esc(e.fname.toUpperCase())}</div>
 <div style="width:56px;height:3px;background:#CCA976;margin:14px 0 18px"></div>
@@ -395,6 +401,30 @@ async function photo(env, bib, frame) {
   return new Response(res.body, { headers: { 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=86400' } });
 }
 
+// 1.3: the logo as a PNG. Written once (the slot refuses a second write), then served.
+const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'POST, OPTIONS', 'access-control-allow-headers': 'content-type' };
+async function logoUpload(env, request) {
+  const have = await env.DB.prepare("SELECT 1 AS ok FROM meta WHERE k = 'logo_png'").first();
+  if (have) return new Response(JSON.stringify({ ok: false, error: 'Logo already stored' }), { status: 409, headers: CORS });
+  const buf = new Uint8Array(await request.arrayBuffer());
+  const sig = [0x89, 0x50, 0x4e, 0x47];
+  if (buf.length < 100 || buf.length > 400000 || sig.some((b, i) => buf[i] !== b)) return new Response(JSON.stringify({ ok: false, error: 'Not a PNG' }), { status: 400, headers: CORS });
+  let bin = '';
+  for (let i = 0; i < buf.length; i += 8192) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 8192));
+  await env.DB.prepare("INSERT INTO meta (k, v) VALUES ('logo_png', ?)").bind(btoa(bin)).run();
+  LOGO = null;
+  return new Response(JSON.stringify({ ok: true, bytes: buf.length }), { headers: { ...CORS, 'content-type': 'application/json' } });
+}
+let LOGO = null;
+async function logoPng(env) {
+  if (!LOGO) {
+    const r = await env.DB.prepare("SELECT v FROM meta WHERE k = 'logo_png'").first();
+    if (!r) return Response.redirect(IMG.logo, 302);
+    LOGO = Uint8Array.from(atob(r.v), (c) => c.charCodeAt(0));
+  }
+  return new Response(LOGO, { headers: { 'content-type': 'image/png', 'cache-control': 'public, max-age=3600' } });
+}
+
 function fmtTime(ms) {
   if (!ms && ms !== 0) return '';
   const s = Math.round(ms / 1000);
@@ -418,7 +448,7 @@ h1,h2,h3{margin:0;line-height:1.05}
 .rule{width:66px;height:3px;background:var(--gold);margin:18px 0 22px}
 header.top{background:var(--green);position:sticky;top:0;z-index:20}
 header.top .wrap{display:flex;align-items:center;justify-content:space-between;height:74px}
-header.top .logo img{height:92px;margin-top:22px;position:relative;z-index:2}
+header.top .logo img{height:58px;margin-top:0;position:relative;z-index:2}
 .nav{display:flex;gap:30px}
 .nav a{color:var(--gold);text-decoration:none;font-size:18px;letter-spacing:1px;padding:6px 0;border-bottom:2px solid transparent}
 .nav a.on,.nav a:hover{border-bottom-color:var(--gold)}
@@ -518,7 +548,7 @@ table.res td.tm{font-family:'Bebas Neue',Impact,sans-serif;font-size:22px;letter
 .viewer .x{position:absolute;top:16px;right:18px}
 footer.foot{background:var(--green);color:var(--stone);padding:34px 0;font-size:13px}
 footer.foot .wrap{display:flex;justify-content:space-between;align-items:center;gap:20px;flex-wrap:wrap}
-footer.foot img{height:54px}
+footer.foot img{height:56px}
 footer.foot a{color:var(--gold)}
 .demo{background:var(--gold);color:var(--green);text-align:center;font-size:12px;padding:6px 10px;letter-spacing:.5px}
 
@@ -551,14 +581,14 @@ footer.foot a{color:var(--gold)}
 .lk-empty a{color:var(--green);font-weight:600}
 @media(max-width:820px){.lk-hero{padding:60px 0 48px}.lk-box input{font-size:17px}}
 @media(max-width:820px){
- .nav{gap:16px}.nav a{font-size:16px}header.top .logo img{height:66px;margin-top:14px}
+ .nav{gap:16px}.nav a{font-size:16px}header.top .logo img{height:48px;margin-top:0}
  .strip .wrap{grid-template-columns:1fr}.strip .it{border-left:0;border-top:1px solid rgba(204,169,118,.5);justify-content:flex-start}.strip .it:first-child{border-top:0}
  .cards,.dist,.row2{grid-template-columns:1fr}.facts{grid-template-columns:repeat(2,1fr)}
  .stats{grid-template-columns:1fr 1fr}.stats div:nth-child(3){border-left:0}.gal{grid-template-columns:repeat(2,1fr)}
  .hero{min-height:480px}.band{padding:50px 0}
  table.res .hide{display:none}
 }
-@media(max-width:520px){.wrap{padding:0 18px}.nav{gap:12px}.nav a{font-size:15px}header.top .logo img{height:56px;margin-top:12px}}
+@media(max-width:520px){.wrap{padding:0 18px}.nav{gap:12px}.nav a{font-size:15px}header.top .logo img{height:42px;margin-top:0}}
 `;
 
 const ICON = {
@@ -575,9 +605,9 @@ function pageShell(title, body, on, script) {
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Poppins:wght@400;500;600&display=swap" rel="stylesheet">
 <style>${CSS}</style></head><body>
-<header class="top"><div class="wrap"><a class="logo" href="/"><img src="${IMG.logo}" alt="${esc(EVENT.name)}"></a><nav class="nav">${nav}</nav></div></header>
+<header class="top"><div class="wrap"><a class="logo" href="/"><img src="/logo.png" alt="${esc(EVENT.name)}"></a><nav class="nav">${nav}</nav></div></header>
 ${body}
-<footer class="foot"><div class="wrap"><img src="${IMG.logo}" alt=""><div>${esc(EVENT.name)} · ${EVENT.dateLong} · ${esc(EVENT.place)}<br>Registration, timing and photos by 364 Digital. Demonstration site — nothing is charged.</div></div></footer>
+<footer class="foot"><div class="wrap"><img src="/logo.png" alt=""><div>${esc(EVENT.name)} · ${EVENT.dateLong} · ${esc(EVENT.place)}<br>Registration, timing and photos by 364 Digital. Demonstration site — nothing is charged.</div></div></footer>
 ${script ? '<script>' + script + '</script>' : ''}
 </body></html>`;
 }
