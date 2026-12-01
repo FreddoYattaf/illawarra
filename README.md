@@ -8,6 +8,7 @@ Claude commits -> GitHub -> Cloudflare builds and deploys.
 - `/` Sign up — the event in the Traverse's own look, then the entry form
 - `/lookup` Find an entry (live search)
 - `/results` Results by distance, and `/results/<bib>` for one runner with photos
+- `/dashboard` Dashboard (password `DASH_PASSWORD`, remembers the computer 14 days): sales, by distance, entries per day, entrant list, Excel download. Look-only.
 - `/api/health` Build stamp and connection check
 
 ## Lineage
@@ -25,8 +26,10 @@ emails or phone numbers, bibs kept so photos match. New entries start at 1158.
 - D1 `DB` -> illawarra-demo (68a21c87-5aa7-4c62-a262-0feb90965947)
 - D1 `TIMING_DB` -> run21syd-timing-2026 (read only)
 - Service `TIMING` -> run21syd-timing-2026 (photos)
+- D1 `REG_DB` -> run21syd (read only; Race 1 order dates)
 
-## Secret (Cloudflare dashboard only)
+## Secrets (Cloudflare dashboard only)
+- `DASH_PASSWORD` — the dashboard password.
 - `RESEND_API_KEY` — confirmation emails from Shane at 364.digital. Without it
   entries still save and the screen says no email was sent.
 

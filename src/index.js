@@ -41,9 +41,14 @@
  * BUILD stamp below is reported by /api/health. Bump it on every change.
  */
 
-const BUILD = '017-1.3';
+const BUILD = '017-1.4';
 /*
  * CHANGELOG (newest first, old entries never edited)
+ *   017-1.4  2 Dec 2026  Dashboard (/dashboard): password DASH_PASSWORD, remembers the
+ *                        computer 14 days. Sales tiles, by distance, entries per
+ *                        day, entrant list with live search, person panel, Excel
+ *                        (CSV) download. Look-only. Race 1 rows take their real
+ *                        RUN21SYD order dates (binding REG_DB -> run21syd, read only).
  *   017-1.3  2 Dec 2026  Logo as a cropped PNG served from /logo.png (stored once in
  *                        meta.logo_png). Gmail mangled their .webp logo, and the
  *                        .webp has wide empty margins that made it look small.
@@ -137,6 +142,16 @@ export default {
         if (rb) return html(pageRunner(rb[1]));
         if (p === '/api/health') return json(await health(env));
         if (p === '/logo.png') return await logoPng(env);
+        if (p === '/dashboard') return (await dashAuthed(env, request)) ? html(pageDash()) : html(pageDashLogin(!env.DASH_PASSWORD));
+        if (p === '/dashboard/logout') return new Response(null, { status: 302, headers: { location: '/dashboard', 'set-cookie': 'illa_dash=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax' } });
+        if (p.indexOf('/api/dash/') === 0) {
+          if (!(await dashAuthed(env, request))) return json({ ok: false, error: 'Signed out' }, 401);
+          if (p === '/api/dash/summary') return json(await dashSummary(env));
+          if (p === '/api/dash/entrants') return json(await dashEntrants(env, url.searchParams.get('q') || '', url.searchParams.get('d') || ''));
+          const dp = p.match(/^\/api\/dash\/person\/(\d+)$/);
+          if (dp) return json(await dashPerson(env, dp[1]));
+          if (p === '/api/dash/export') return await dashExport(env);
+        }
         if (p === '/api/lookup') return json(await apiLookup(env, url.searchParams.get('q') || ''));
         if (p === '/api/results') return json(await apiResults(env));
         const ar = p.match(/^\/api\/runner\/(\d+)$/);
@@ -146,6 +161,7 @@ export default {
       }
       if (request.method === 'OPTIONS' && p === '/api/logo') return new Response(null, { headers: CORS });
       if (request.method === 'POST' && p === '/api/logo') return await logoUpload(env, request);
+      if (request.method === 'POST' && p === '/dashboard/login') return await dashLogin(env, request);
       if (request.method === 'POST' && p === '/api/enter') return json(await apiEnter(env, await request.json().catch(() => ({}))));
       return html(pageShell('Not found', '<section class="band"><div class="wrap"><h1 class="h-dark">Page not found</h1><p><a class="btn btn-line" href="/">Back to sign up</a></p></div></section>', ''), 404);
     } catch (err) {
@@ -173,6 +189,8 @@ async function ensureReady(env) {
   if (!seeded) await seedFromRace1(env);
   const thumbs = await env.DB.prepare("SELECT v FROM meta WHERE k = 'thumbs_at'").first();
   if (!thumbs) await fillThumbs(env);
+  const dates = await env.DB.prepare("SELECT v FROM meta WHERE k = 'dates_at'").first();
+  if (!dates) await fillOrderDates(env);
   READY = true;
 }
 
@@ -219,6 +237,16 @@ async function fillThumbs(env) {
   const stmts = rows.filter((r) => r.frame).map((r) => env.DB.prepare('UPDATE results SET thumb = ? WHERE bib = ?').bind(r.frame, parseInt(r.bib, 10)));
   for (let i = 0; i < stmts.length; i += 80) await env.DB.batch(stmts.slice(i, i + 80));
   await env.DB.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('thumbs_at', ?)").bind(String(Date.now())).run();
+}
+
+// 1.4: Race 1 rows take the date the runner actually ordered at RUN21SYD, so the
+// dashboard's sales read like a real entry period. REG_DB is only ever read.
+async function fillOrderDates(env) {
+  if (!env.REG_DB) return;
+  const rows = (await env.REG_DB.prepare("SELECT bib, MIN(ordered_at) AS t FROM v_rows WHERE race_code = 'R1' AND bib IS NOT NULL GROUP BY bib").all()).results || [];
+  const stmts = rows.filter((r) => r.t).map((r) => env.DB.prepare("UPDATE entries SET created_at = ? WHERE bib = ? AND source = 'R1'").bind(r.t * 1000, r.bib));
+  for (let i = 0; i < stmts.length; i += 80) await env.DB.batch(stmts.slice(i, i + 80));
+  await env.DB.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('dates_at', ?)").bind(String(Date.now())).run();
 }
 
 function tidyName(s) {
@@ -425,6 +453,101 @@ async function logoPng(env) {
   return new Response(LOGO, { headers: { 'content-type': 'image/png', 'cache-control': 'public, max-age=3600' } });
 }
 
+// ------------------------------------------------------------------ DASHBOARD (1.4)
+// Password is the DASH_PASSWORD secret. A signed cookie remembers the computer
+// for 14 days, then the password is asked for again. Look-only: nothing here
+// changes an entry.
+const DASH_DAYS = 14;
+const TZ = 'Australia/Sydney';
+async function hmac(key, msg) {
+  const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', k, new TextEncoder().encode(msg));
+  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+async function dashAuthed(env, request) {
+  if (!env.DASH_PASSWORD) return false;
+  const m = (request.headers.get('cookie') || '').match(/(?:^|;\s*)illa_dash=(\d+)\.([a-f0-9]+)/);
+  if (!m || Number(m[1]) < Date.now()) return false;
+  return m[2] === (await hmac(env.DASH_PASSWORD, 'dash.' + m[1]));
+}
+async function dashLogin(env, request) {
+  const form = await request.formData().catch(() => null);
+  const pw = form ? String(form.get('password') || '') : '';
+  if (!env.DASH_PASSWORD || pw !== env.DASH_PASSWORD) return html(pageDashLogin(!env.DASH_PASSWORD, true), 401);
+  const exp = Date.now() + DASH_DAYS * 86400000;
+  const cookie = 'illa_dash=' + exp + '.' + (await hmac(env.DASH_PASSWORD, 'dash.' + exp)) + '; Path=/; Max-Age=' + DASH_DAYS * 86400 + '; HttpOnly; Secure; SameSite=Lax';
+  return new Response(null, { status: 303, headers: { location: '/dashboard', 'set-cookie': cookie } });
+}
+function sydDay(ms) { return new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms)); }
+function sydWhen(ms) { return new Intl.DateTimeFormat('en-AU', { timeZone: TZ, day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(ms)); }
+
+async function dashSummary(env) {
+  const rows = (await env.DB.prepare('SELECT distance, created_at FROM entries').all()).results || [];
+  const now = Date.now(), today = sydDay(now), yday = sydDay(now - 86400000);
+  const within = (ms, days) => now - ms < days * 86400000;
+  const price = (d) => (DISTANCES[d] ? DISTANCES[d].price : 0);
+  const tile = (f) => { const x = rows.filter(f); return { n: x.length, dollars: x.reduce((a, r) => a + price(r.distance), 0) }; };
+  const days = {};
+  for (const r of rows) { const k = sydDay(r.created_at); days[k] = (days[k] || 0) + 1; }
+  const first = rows.length ? Math.min(...rows.map((r) => r.created_at)) : now;
+  const series = [];
+  for (let t = first; ; t += 86400000) { const k = sydDay(t); if (!series.length || series[series.length - 1].day !== k) series.push({ day: k, n: days[k] || 0 }); if (k === today || t > now + 86400000) break; }
+  const byDist = DIST_ORDER.map((d) => { const x = rows.filter((r) => r.distance === d); return { distance: d, n: x.length, dollars: x.length * price(d) }; });
+  const res = await env.DB.prepare("SELECT SUM(status = 'FIN') AS fin, SUM(status = 'DNF') AS dnf FROM results").first();
+  return {
+    ok: true,
+    tiles: [
+      { label: 'Sales today', ...tile((r) => sydDay(r.created_at) === today) },
+      { label: 'Sales yesterday', ...tile((r) => sydDay(r.created_at) === yday) },
+      { label: 'Last 7 days', ...tile((r) => within(r.created_at, 7)) },
+      { label: 'Last 30 days', ...tile((r) => within(r.created_at, 30)) },
+      { label: 'Last 90 days', ...tile((r) => within(r.created_at, 90)) },
+      { label: 'All time', ...tile(() => true) },
+    ],
+    byDist, series, finishers: res.fin || 0, dnf: res.dnf || 0,
+    eventDate: EVENT.dateLong,
+  };
+}
+
+async function dashEntrants(env, q, d) {
+  q = String(q || '').trim().toLowerCase();
+  const where = [], args = [];
+  if (DISTANCES[d]) { where.push('e.distance = ?'); args.push(d); }
+  if (q) { where.push("(LOWER(e.fname || ' ' || e.lname) LIKE ? OR LOWER(COALESCE(e.email, '')) LIKE ? OR CAST(e.bib AS TEXT) LIKE ?)"); args.push('%' + q + '%', '%' + q + '%', q + '%'); }
+  const rows = (await env.DB.prepare(
+    'SELECT e.bib, e.fname, e.lname, e.distance, e.gender, e.age_group, e.source, e.created_at, r.status, r.time_ms FROM entries e LEFT JOIN results r ON r.bib = e.bib' +
+    (where.length ? ' WHERE ' + where.join(' AND ') : '') + ' ORDER BY e.created_at DESC, e.bib DESC LIMIT 400'
+  ).bind(...args).all()).results || [];
+  return { ok: true, rows: rows.map((r) => ({
+    bib: r.bib, name: r.fname + ' ' + r.lname, distance: r.distance, gender: r.gender || '', age: r.age_group || '',
+    entered: sydWhen(r.created_at), demo: r.source === 'DEMO',
+    result: r.status === 'FIN' ? fmtTime(r.time_ms) : (r.status || ''),
+  })) };
+}
+
+async function dashPerson(env, bib) {
+  const e = await env.DB.prepare('SELECT e.*, r.status, r.time_ms, r.thumb FROM entries e LEFT JOIN results r ON r.bib = e.bib WHERE e.bib = ?').bind(parseInt(bib, 10)).first();
+  if (!e) return { ok: false, error: 'Not found' };
+  return { ok: true, person: {
+    bib: e.bib, name: e.fname + ' ' + e.lname, distance: e.distance, price: DISTANCES[e.distance] ? DISTANCES[e.distance].price : 0,
+    gender: GENDERS[e.gender] || '', age: e.age_group || '', email: e.email || '', phone: e.phone_e164 || '',
+    entered: sydWhen(e.created_at), source: e.source === 'R1' ? 'Race 1 example data' : 'Signed up on this site',
+    status: e.status || 'ENTERED', time: e.status === 'FIN' ? fmtTime(e.time_ms) : '',
+    photo: e.thumb ? '/photo/' + e.bib + '/' + e.thumb : '',
+  } };
+}
+
+async function dashExport(env) {
+  const rows = (await env.DB.prepare('SELECT e.*, r.status, r.time_ms FROM entries e LEFT JOIN results r ON r.bib = e.bib ORDER BY e.bib').all()).results || [];
+  const cell = (v) => { v = String(v == null ? '' : v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+  const head = ['Race number', 'First name', 'Last name', 'Distance', 'Gender', 'Age group', 'Email', 'Mobile', 'Entered (Sydney)', 'Price', 'Result', 'Time', 'Source'];
+  const lines = [head.join(',')].concat(rows.map((r) => [
+    r.bib, r.fname, r.lname, r.distance, GENDERS[r.gender] || '', r.age_group || '', r.email || '', r.phone_e164 || '', sydWhen(r.created_at),
+    DISTANCES[r.distance] ? DISTANCES[r.distance].price : '', r.status || 'ENTERED', r.status === 'FIN' ? fmtTime(r.time_ms) : '', r.source === 'R1' ? 'Race 1 example' : 'Demo sign-up',
+  ].map(cell).join(',')));
+  return new Response('\ufeff' + lines.join('\r\n'), { headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="illawarra-entrants-' + sydDay(Date.now()) + '.csv"', 'cache-control': 'no-store' } });
+}
+
 function fmtTime(ms) {
   if (!ms && ms !== 0) return '';
   const s = Math.round(ms / 1000);
@@ -580,6 +703,42 @@ footer.foot a{color:var(--gold)}
 .lk-empty b{display:block;font-family:'Bebas Neue',Impact,sans-serif;font-weight:400;font-size:24px;letter-spacing:2px;color:var(--ink)}
 .lk-empty a{color:var(--green);font-weight:600}
 @media(max-width:820px){.lk-hero{padding:60px 0 48px}.lk-box input{font-size:17px}}
+
+.dash-wrap{max-width:1240px;margin:0 auto;padding:30px 28px 60px}
+.dash-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:22px}
+.dash-head h1{font-size:40px;letter-spacing:3px;color:var(--ink)}
+.dash-head small{display:block;color:var(--muted);font-size:13px}
+.tiles{display:grid;grid-template-columns:repeat(6,1fr);gap:12px;margin-bottom:18px}
+.tile{background:var(--green);color:var(--stone);padding:16px 16px 14px}
+.tile small{display:block;font-size:11px;text-transform:uppercase;letter-spacing:1px;color:var(--gold)}
+.tile b{display:block;font-family:'Bebas Neue',Impact,sans-serif;font-weight:400;font-size:44px;line-height:1.05;letter-spacing:1px}
+.tile span{font-size:13px;opacity:.8}
+.dash-row{display:grid;grid-template-columns:1fr 2fr;gap:18px;margin-bottom:26px}
+.panel{border:1px solid var(--line);background:#fff;padding:20px 22px}
+.panel h3{font-size:22px;letter-spacing:3px;color:var(--ink);margin-bottom:12px}
+.dist-line{display:flex;align-items:baseline;justify-content:space-between;padding:12px 0;border-bottom:1px solid var(--line)}
+.dist-line b{font-family:'Bebas Neue',Impact,sans-serif;font-weight:400;font-size:28px;color:var(--ink)}
+.dist-line span{font-size:13px;color:var(--muted)}
+.chart svg{width:100%;height:190px;display:block}
+.chart .ax{font-size:11px;color:var(--muted);display:flex;justify-content:space-between;margin-top:6px}
+.dash-tools{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+.dash-tools input{flex:1;min-width:220px}
+table.ent{width:100%;border-collapse:collapse}
+table.ent th{font-family:'Bebas Neue',Impact,sans-serif;font-weight:400;font-size:16px;letter-spacing:2px;text-align:left;color:var(--gold);background:var(--green);padding:9px 10px;position:sticky;top:74px}
+table.ent td{padding:10px;border-bottom:1px solid var(--line);font-size:14px}
+table.ent tr.rw{cursor:pointer}table.ent tr.rw:hover td{background:#f7f6f3}
+table.ent td.b{font-family:'Bebas Neue',Impact,sans-serif;font-size:20px;color:var(--green)}
+.pill{display:inline-block;font-size:11px;padding:2px 8px;border-radius:3px;background:var(--gold);color:var(--green);font-weight:600;margin-left:6px}
+.drawer{position:fixed;top:0;right:0;bottom:0;width:min(420px,100%);background:#fff;box-shadow:-12px 0 32px rgba(0,0,0,.18);z-index:40;transform:translateX(105%);transition:transform .2s;overflow:auto}
+.drawer.on{transform:none}
+.drawer .pic{aspect-ratio:4/3;background:var(--green) center/cover}
+.drawer .in{padding:22px 24px}
+.drawer h2{font-size:36px;letter-spacing:2px;color:var(--ink)}
+.drawer dl{display:grid;grid-template-columns:120px 1fr;gap:8px 12px;font-size:14px;margin:16px 0}
+.drawer dt{color:var(--muted)}.drawer dd{margin:0;font-weight:600;word-break:break-word}
+.login{max-width:420px;margin:70px auto;padding:34px;border:1px solid var(--line)}
+@media(max-width:1000px){.tiles{grid-template-columns:repeat(3,1fr)}.dash-row{grid-template-columns:1fr}}
+@media(max-width:600px){.tiles{grid-template-columns:repeat(2,1fr)}table.ent .hide{display:none}}
 @media(max-width:820px){
  .nav{gap:16px}.nav a{font-size:16px}header.top .logo img{height:48px;margin-top:0}
  .strip .wrap{grid-template-columns:1fr}.strip .it{border-left:0;border-top:1px solid rgba(204,169,118,.5);justify-content:flex-start}.strip .it:first-child{border-top:0}
@@ -610,6 +769,65 @@ ${body}
 <footer class="foot"><div class="wrap"><img src="/logo.png" alt=""><div>${esc(EVENT.name)} · ${EVENT.dateLong} · ${esc(EVENT.place)}<br>Registration, timing and photos by 364 Digital. Demonstration site — nothing is charged.</div></div></footer>
 ${script ? '<script>' + script + '</script>' : ''}
 </body></html>`;
+}
+
+// ---- Dashboard pages (1.4)
+function pageDashLogin(noPassword, wrong) {
+  const body = `<div class="login"><h1 class="h-dark">Dashboard</h1><div class="rule"></div>
+${noPassword ? '<p>The dashboard password is not set yet. Add the secret <strong>DASH_PASSWORD</strong> to the <strong>illawarra</strong> Worker in Cloudflare.</p>'
+    : `<form method="post" action="/dashboard/login">${wrong ? '<div class="err" style="display:block">That password is not right.</div>' : ''}
+<label class="f" for="pw">Password</label><input class="t" id="pw" name="password" type="password" autofocus autocomplete="current-password">
+<p class="hint">This computer stays signed in for 14 days.</p>
+<button class="btn btn-gold" type="submit" style="margin-top:8px">Sign in</button></form>`}</div>`;
+  return pageShell('Dashboard', body, '/dashboard');
+}
+
+function pageDash() {
+  const body = `<div class="dash-wrap">
+<div class="dash-head"><div><h1>Dashboard</h1><small>${esc(EVENT.name)} · ${EVENT.dateLong}</small></div>
+<div style="display:flex;gap:10px;flex-wrap:wrap"><a class="btn btn-gold" href="/api/dash/export">Download Excel</a><a class="btn btn-line" href="/dashboard/logout">Sign out</a></div></div>
+<div class="tiles" id="tiles"></div>
+<div class="dash-row">
+<div class="panel"><h3>By distance</h3><div id="bydist"></div><p class="hint" id="resnote" style="margin-top:12px"></p></div>
+<div class="panel chart"><h3>Entries per day</h3><div id="chart"></div></div>
+</div>
+<div class="panel">
+<h3>Entrants</h3>
+<div class="dash-tools"><input class="t" id="q" placeholder="Search name, email or race number" autocomplete="off">
+<button type="button" class="choice on" data-d="">All</button>${DIST_ORDER.map((d) => `<button type="button" class="choice" data-d="${d}">${d}</button>`).join('')}</div>
+<div class="hint" id="cnt"></div>
+<table class="ent"><thead><tr><th>No.</th><th>Name</th><th>Distance</th><th class="hide">Gender</th><th class="hide">Age</th><th class="hide">Entered</th><th>Result</th></tr></thead><tbody id="rows"></tbody></table>
+</div>
+</div>
+<div class="drawer" id="dr"></div>`;
+  const script = `
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function money(n){return '$'+Number(n||0).toLocaleString('en-AU');}
+function get(u){return fetch(u,{cache:'no-store'}).then(function(r){if(r.status===401){location.href='/dashboard';throw 0;}return r.json();});}
+get('/api/dash/summary').then(function(j){
+ document.getElementById('tiles').innerHTML=j.tiles.map(function(t){return '<div class="tile"><small>'+esc(t.label)+'</small><b>'+t.n+'</b><span>'+money(t.dollars)+'</span></div>';}).join('');
+ document.getElementById('bydist').innerHTML=j.byDist.map(function(d){return '<div class="dist-line"><div><b>'+d.distance+'</b></div><div style="text-align:right"><b>'+d.n+'</b><br><span>'+money(d.dollars)+'</span></div></div>';}).join('');
+ document.getElementById('resnote').textContent='Results in: '+j.finishers+' finishers, '+j.dnf+' did not finish.';
+ var s=j.series,max=Math.max.apply(null,s.map(function(x){return x.n;}).concat([1])),w=1000,h=190,bw=w/s.length;
+ var bars=s.map(function(x,i){var bh=Math.round((x.n/max)*(h-14));return '<rect x="'+(i*bw+0.5).toFixed(1)+'" y="'+(h-bh)+'" width="'+Math.max(bw-1,1).toFixed(1)+'" height="'+bh+'" fill="#222921"><title>'+x.day+': '+x.n+'</title></rect>';}).join('');
+ document.getElementById('chart').innerHTML='<svg viewBox="0 0 '+w+' '+h+'" preserveAspectRatio="none">'+bars+'<line x1="0" y1="'+(h-0.5)+'" x2="'+w+'" y2="'+(h-0.5)+'" stroke="#CCA976"/></svg><div class="ax"><span>'+(s[0]?s[0].day:'')+'</span><span>Busiest day: '+max+'</span><span>'+(s.length?s[s.length-1].day:'')+'</span></div>';
+});
+var D='',seq=0;
+function load(){var q=document.getElementById('q').value.trim(),my=++seq;
+ get('/api/dash/entrants?q='+encodeURIComponent(q)+'&d='+encodeURIComponent(D)).then(function(j){if(my!==seq)return;
+  document.getElementById('cnt').textContent=j.rows.length+(j.rows.length===400?'+':'')+' shown';
+  document.getElementById('rows').innerHTML=j.rows.map(function(r){return '<tr class="rw" data-bib="'+r.bib+'"><td class="b">'+r.bib+'</td><td><strong>'+esc(r.name)+'</strong>'+(r.demo?'<span class="pill">New</span>':'')+'</td><td>'+r.distance+'</td><td class="hide">'+esc(r.gender)+'</td><td class="hide">'+esc(r.age)+'</td><td class="hide">'+esc(r.entered)+'</td><td>'+esc(r.result||'Entered')+'</td></tr>';}).join('');});}
+document.getElementById('q').addEventListener('input',load);
+document.querySelectorAll('[data-d]').forEach(function(b){b.addEventListener('click',function(){document.querySelectorAll('[data-d]').forEach(function(x){x.classList.remove('on');});b.classList.add('on');D=b.dataset.d;load();});});
+load();
+var dr=document.getElementById('dr');
+document.getElementById('rows').addEventListener('click',function(e){var tr=e.target.closest('tr[data-bib]');if(!tr)return;
+ get('/api/dash/person/'+tr.dataset.bib).then(function(j){if(!j.ok)return;var p=j.person;
+  var rows=[['Race number',p.bib],['Distance',p.distance+' ($'+p.price+')'],['Gender',p.gender],['Age group',p.age],['Email',p.email||'–'],['Mobile',p.phone||'–'],['Entered',p.entered],['Where from',p.source],['Result',p.status==='FIN'?p.time:(p.status==='ENTERED'||p.status==='DNS'?'Entered':p.status)]];
+  dr.innerHTML=(p.photo?'<div class="pic" style="background-image:url(\\''+p.photo+'\\')"></div>':'')+'<div class="in"><button class="btn btn-line" id="dx" type="button" style="float:right">Close</button><h2>'+esc(p.name)+'</h2><dl>'+rows.map(function(r){return '<dt>'+esc(r[0])+'</dt><dd>'+esc(r[1])+'</dd>';}).join('')+'</dl><a class="btn btn-gold" href="/results/'+p.bib+'" target="_blank">Open their results page &rarr;</a></div>';
+  dr.classList.add('on');document.getElementById('dx').onclick=function(){dr.classList.remove('on');};});});
+`;
+  return pageShell('Dashboard', body, '/dashboard', script);
 }
 
 // ---- Sign up

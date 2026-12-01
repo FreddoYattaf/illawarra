@@ -31,3 +31,10 @@ database_id = "f9dfb8be-6ab3-4e27-93ab-eb4e70376eab"
 [[services]]
 binding = "TIMING"
 service = "run21syd-timing-2026"
+
+# D1 — RUN21SYD registrations. READ ONLY: used once to give the Race 1 rows
+# their real order dates for the dashboard's sales figures.
+[[d1_databases]]
+binding = "REG_DB"
+database_name = "run21syd"
+database_id = "ff5a09ea-d863-4a37-be8b-d283ca5cc852"
