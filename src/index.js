@@ -18,9 +18,10 @@
  * (read only) · REG_DB run21syd (read only) · service TIMING run21syd-timing-2026.
  * Secrets: DASH_PASSWORD, RESEND_API_KEY.
  */
-const BUILD = '017-2.2';
+const BUILD = '017-2.3';
 /*
  * CHANGELOG (newest first, old entries never edited)
+ *   017-2.3  2 Dec 2026  Discounts: example code RUNSYD → TRAVERSE10.
  *   017-2.2  2 Dec 2026  Photos in the dashboard: a Photos screen (Entries group) with
  *                        every Race 1 runner's photos, live search and distance
  *                        buttons; and each runner's photos inside their details
@@ -4891,7 +4892,7 @@ async function ndDiscounts(env) {
     'entry protection. An order that comes to $0 is entered straight away with no payment.</span></span>' +
     (list || '<div style="font-size:13.5px;font-weight:600">No promo codes yet.</div>') +
     '<div class="pcform" id="pcform"><div class="plabel" id="pctitle">Add a promo code</div>' +
-    '<div class="fgrid"><label><span>Code</span><input id="pc-code" autocomplete="off" placeholder="RUNSYD"></label>' +
+    '<div class="fgrid"><label><span>Code</span><input id="pc-code" autocomplete="off" placeholder="TRAVERSE10"></label>' +
     '<label><span>Off</span><span class="pills" id="pc-kind"><button type="button" class="pill on" data-k="percentage">% off</button><button type="button" class="pill" data-k="fixed">$ off</button></span></label>' +
     '<label><span id="pc-amt-l">Percent off</span><input id="pc-amount" type="number" min="0" step="0.01"></label>' +
     '<label><span>Last day (optional)</span><input id="pc-ends" type="date"></label>' +
