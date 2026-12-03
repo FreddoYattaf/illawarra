@@ -18,9 +18,11 @@
  * (read only) · REG_DB run21syd (read only) · service TIMING run21syd-timing-2026.
  * Secrets: DASH_PASSWORD, RESEND_API_KEY.
  */
-const BUILD = '017-2.4';
+const BUILD = '017-2.5';
 /*
  * CHANGELOG (newest first, old entries never edited)
+ *   017-2.5  4 Dec 2026  Favicon (/favicon.svg, also /favicon.ico) on the public pages
+ *                        and the dashboard: gold ridge line on dark green.
  *   017-2.4  4 Dec 2026  Camera (/dashboard/snap): photograph a race number on a phone,
  *                        Claude reads it, the photo becomes that runner's hero
  *                        image and the phone opens their results page. Photos in
@@ -2653,7 +2655,7 @@ function siteFooter() {
 
 function shell(title, nav, body, theme) {
   return `<!doctype html><html lang="en-AU"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <title>${esc(title)} — ${esc(EVENT.short)}</title>
 ${FONTS}
 <style>${CSS}</style>
@@ -4207,7 +4209,7 @@ function ndShell(tab, title, inner, script) {
   ND_GROUPS.forEach((g) => g[1].forEach((x) => { if (x[0] === tab) group = g[0]; }));
   const body = String(inner || '');
   const words = EVENT.name.toUpperCase().split(' ');
-  return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+  return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" type="image/svg+xml" href="/favicon.svg">' +
     '<title>' + esc(title) + ' · ' + esc(EVENT.name) + ' dashboard</title>' + FONTS +
     '<style>' + ndThemeVars() + ND_CSS + '</style></head><body>' +
     '<aside class="dm" id="dm" aria-label="Dashboard menu"><div class="dm-head"><span><span class="dm-word">' + words.map(esc).join('<br>') + '</span>' +
@@ -4264,7 +4266,7 @@ function ndCommon() {
 }
 
 function ndLogin(msg) {
-  return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in</title>' +
+  return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" type="image/svg+xml" href="/favicon.svg"><title>Sign in</title>' +
     FONTS + '<style>' + ndThemeVars() + ND_CSS + '</style></head><body><div class="main" style="max-width:420px;padding-top:80px">' +
     '<div class="card"><h1>' + esc(EVENT.name) + '</h1><p class="sub">Dashboard sign-in</p><label class="l" for="pw">Password</label>' +
     '<input id="pw" type="password" autocomplete="current-password"><div style="margin-top:12px" class="flex"><button class="b go" id="go">Sign in</button>' +
@@ -6338,7 +6340,7 @@ const IL_ICON = {
 function ilShell(title, body, on, script) {
   const nav = [['/', 'Sign up'], ['/lookup', 'Lookup'], ['/results', 'Results']]
     .map(([h, t]) => `<a href="${h}" class="${on === h ? 'on' : ''}">${t}</a>`).join('');
-  return `<!doctype html><html lang="en-AU"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  return `<!doctype html><html lang="en-AU"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <title>${ilEsc(title)} · ${ilEsc(IL.name)}</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Poppins:wght@400;500;600&display=swap" rel="stylesheet">
@@ -6714,6 +6716,10 @@ $('fgo').addEventListener('click',function(){fetch('/dashboard/snap/assign',{met
   return ilShell('Camera', body, '/dashboard/snap', script);
 }
 
+// 2.5: favicon — the gold ridge line from their logo on dark forest green.
+const IL_FAVICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="12" fill="#222921"/>' +
+  '<path d="M8 45 L21 27 L29 35 L40 17 L56 45" fill="none" stroke="#CCA976" stroke-width="5.5" stroke-linejoin="round" stroke-linecap="round"/></svg>';
+
 // ------------------------------------------------------------------ FRONT DOOR
 const IL_OFF = /^\/(api\/checkout|api\/shopify(\/.*)?|api\/manage(\/.*)?|manage|embed(\/.*)?|thanks|dashboard\/classic)$/;
 
@@ -6731,6 +6737,7 @@ export default {
         const rb = p.match(/^\/results\/(\d+)$/);
         if (rb) return ilHtml(ilRunner(rb[1]));
         if (p === '/logo.png') return await ilLogo(env);
+        if (p === '/favicon.svg' || p === '/favicon.ico') return new Response(IL_FAVICON, { headers: { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=86400' } });
         const ph = p.match(/^\/photo\/(\d+)\/([A-Za-z0-9_-]+)$/);
         if (ph) return await ilPhoto(env, ph[1], ph[2]);
         if (p === '/api/health') return json(await ilHealth(env));
