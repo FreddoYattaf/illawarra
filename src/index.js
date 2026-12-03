@@ -18,9 +18,11 @@
  * (read only) · REG_DB run21syd (read only) · service TIMING run21syd-timing-2026.
  * Secrets: DASH_PASSWORD, RESEND_API_KEY.
  */
-const BUILD = '017-2.5';
+const BUILD = '017-2.6';
 /*
  * CHANGELOG (newest first, old entries never edited)
+ *   017-2.6  4 Dec 2026  Confirmation email: a full-width race bib — race number, name,
+ *                        distance and age group, all large.
  *   017-2.5  4 Dec 2026  Favicon (/favicon.svg, also /favicon.ico) on the public pages
  *                        and the dashboard: gold ridge line on dark green.
  *   017-2.4  4 Dec 2026  Camera (/dashboard/snap): photograph a race number on a phone,
@@ -5974,7 +5976,7 @@ async function ilEnter(env, request, b) {
   if (door) { try { await ndCartStart(env, ref, door, { entries: [{ participant: { firstName: fname, lastName: lname } }] }, { total: price }, ref); } catch (_) { /* campaigns never stop an entry */ } }
   const row = await one(env, 'SELECT s.bib FROM starts s JOIN entries e ON e.id = s.entry_id WHERE e.payment_ref = ?', [ref]);
   const bib = row ? row.bib : null;
-  const mail = await ilMail(env, { bib, dist, fname, lname, email });
+  const mail = await ilMail(env, { bib, dist, fname, lname, email, age });
   return { ok: true, bib, distance: dist, fname, email, emailed: mail.ok, emailNote: mail.note };
 }
 
@@ -5983,20 +5985,46 @@ async function ilMail(env, e) {
   const d = IL_DIST[e.dist];
   const gear = d.gear.map((g) => '<li style="margin:0 0 4px">' + ilEsc(g) + '</li>').join('');
   const row = (k, v) => `<tr><td style="padding:12px 18px;border-top:1px solid #e4e1da;font-size:14px">${k}</td><td style="padding:12px 18px;border-top:1px solid #e4e1da;font-size:14px;text-align:right"><strong>${v}</strong></td></tr>`;
-  const body = `<!doctype html><html><body style="margin:0;background:#ECE9E4;font-family:Poppins,Arial,sans-serif;color:#222921">
+  const B = "font-family:'Bebas Neue',Impact,'Arial Narrow Bold','Arial Black',Arial,sans-serif;font-weight:400";
+  const hole = '<span style="display:inline-block;width:14px;height:14px;border-radius:7px;background:#ECE9E4;border:1px solid #c9c2b4"></span>';
+  // 2.6: the race bib — race number, name, distance and age group, full 600px wide.
+  const bib = `<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="width:100%;max-width:600px;background:#ffffff;border:5px solid #222921;border-collapse:separate">
+<tr><td style="background:#222921;padding:12px 18px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
+<td style="${B};color:#CCA976;font-size:19px;letter-spacing:2px;line-height:1.1;white-space:nowrap">${ilEsc(IL.name.toUpperCase())} ${IL.year}</td>
+<td align="right" style="${B};color:#ECE9E4;font-size:19px;letter-spacing:2px;white-space:nowrap;padding-left:12px">${ilEsc(IL.dateShort.toUpperCase())}</td>
+</tr></table></td></tr>
+<tr><td style="padding:10px 14px 0"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="left">${hole}</td><td align="right">${hole}</td></tr></table></td></tr>
+<tr><td align="center" style="${B};color:#0A0804;font-size:168px;line-height:150px;letter-spacing:6px;padding:4px 10px 0">${e.bib}</td></tr>
+<tr><td align="center" style="${B};color:#222921;font-size:46px;line-height:50px;letter-spacing:3px;padding:6px 16px 14px">${ilEsc((e.fname + ' ' + e.lname).toUpperCase())}</td></tr>
+<tr><td style="padding:0 18px 4px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-top:3px solid #CCA976"><tr>
+<td width="50%" align="center" style="padding:14px 6px 6px;border-right:1px solid #e4e1da">
+<div style="font-family:Poppins,Arial,sans-serif;font-size:12px;letter-spacing:2px;color:#6b6f69;text-transform:uppercase">Distance</div>
+<div style="${B};color:#0A0804;font-size:56px;line-height:60px;letter-spacing:2px">${d.label}</div></td>
+<td width="50%" align="center" style="padding:14px 6px 6px">
+<div style="font-family:Poppins,Arial,sans-serif;font-size:12px;letter-spacing:2px;color:#6b6f69;text-transform:uppercase">Age group</div>
+<div style="${B};color:#0A0804;font-size:56px;line-height:60px;letter-spacing:2px">${ilEsc(e.age || '—')}</div></td>
+</tr></table></td></tr>
+<tr><td style="padding:6px 14px 10px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="left">${hole}</td><td align="right">${hole}</td></tr></table></td></tr>
+<tr><td style="background:#CCA976;height:10px;line-height:10px;font-size:0">&nbsp;</td></tr>
+</table>`;
+  const body = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Poppins:wght@400;600&display=swap" rel="stylesheet"></head>
+<body style="margin:0;background:#ECE9E4;font-family:Poppins,Arial,sans-serif;color:#222921">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#ECE9E4;padding:24px 0"><tr><td align="center">
 <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#ffffff">
 <tr><td style="background:#222921;padding:22px 28px"><img src="https://illawarra.364.digital/logo.png" alt="${ilEsc(IL.name)}" width="107" height="70" style="display:block;width:107px;height:70px;border:0"></td></tr>
-<tr><td style="padding:30px 28px 8px">
-<div style="font-family:'Bebas Neue',Impact,Arial,sans-serif;font-size:34px;letter-spacing:2px;color:#0A0804;line-height:1.1">YOU'RE IN, ${ilEsc(e.fname.toUpperCase())}</div>
-<div style="width:56px;height:3px;background:#CCA976;margin:14px 0 18px"></div>
-<p style="font-size:15px;line-height:1.6;margin:0 0 18px">Thanks for entering the ${ilEsc(IL.name)} ${IL.year}. Here are your details for race day.</p>
+<tr><td style="padding:28px 28px 20px">
+<div style="${B};font-size:34px;letter-spacing:2px;color:#0A0804;line-height:1.1">YOU'RE IN, ${ilEsc(e.fname.toUpperCase())}</div>
+<div style="width:56px;height:3px;background:#CCA976;margin:14px 0 4px"></div>
+<p style="font-size:15px;line-height:1.6;margin:10px 0 0">Thanks for entering the ${ilEsc(IL.name)} ${IL.year}. Here is your race number.</p>
+</td></tr>
+<tr><td style="padding:0">${bib}</td></tr>
+<tr><td style="padding:26px 28px 8px">
 <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border:1px solid #e4e1da;margin:0 0 20px">
-<tr><td style="padding:16px 18px;background:#222921;color:#ECE9E4;font-family:'Bebas Neue',Impact,Arial,sans-serif;letter-spacing:2px;font-size:18px">RACE NUMBER</td>
-<td style="padding:16px 18px;background:#222921;color:#CCA976;font-family:'Bebas Neue',Impact,Arial,sans-serif;font-size:40px;letter-spacing:2px;text-align:right">${e.bib}</td></tr>
-${row('Name', ilEsc(e.fname) + ' ' + ilEsc(e.lname))}${row('Distance', d.label)}${row('Date', IL.dateLong)}${row('Start', d.start + ', ' + ilEsc(d.startPlace))}${row('Cut-off', d.cutoff)}
+${row('Date', IL.dateLong).replace('border-top:1px solid #e4e1da;', '').replace('border-top:1px solid #e4e1da;', '')}${row('Start', d.start + ', ' + ilEsc(d.startPlace))}${row('Cut-off', d.cutoff)}
 </table>
-<div style="font-family:'Bebas Neue',Impact,Arial,sans-serif;font-size:22px;letter-spacing:2px;color:#0A0804;margin:0 0 8px">MANDATORY GEAR FOR THE ${d.label}</div>
+<div style="${B};font-size:22px;letter-spacing:2px;color:#0A0804;margin:0 0 8px">MANDATORY GEAR FOR THE ${d.label}</div>
 <ul style="font-size:14px;line-height:1.5;margin:0 0 20px;padding-left:20px">${gear}</ul>
 <p style="font-size:14px;line-height:1.6;margin:0 0 8px">Bib pickup opens one hour before your start at the start area. Both courses finish at Hopetoun Park, Bulli Tops.</p>
 </td></tr>
