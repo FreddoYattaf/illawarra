@@ -18,9 +18,11 @@
  * (read only) · REG_DB run21syd (read only) · service TIMING run21syd-timing-2026.
  * Secrets: DASH_PASSWORD, RESEND_API_KEY.
  */
-const BUILD = '017-2.7';
+const BUILD = '017-2.8';
 /*
  * CHANGELOG (newest first, old entries never edited)
+ *   017-2.8  4 Dec 2026  Email resized for 600 wide and phones: heavy Arial Black type
+ *                        (no narrow Bebas), race number digits shrink on a phone.
  *   017-2.7  4 Dec 2026  Race numbers in Unbounded ExtraBold (364 Digital's font): the
  *                        email builds the number from digit images (/bibdigit/N.png);
  *                        the confirmation screen and lookup cards use the web font.
@@ -5983,11 +5985,16 @@ async function ilEnter(env, request, b) {
   return { ok: true, bib, distance: dist, fname, email, emailed: mail.ok, emailNote: mail.note };
 }
 
-// The race number as Unbounded digit images, height h px. Alt text keeps the number readable with images off.
+// The race number as Unbounded digit images. Each digit is h px tall on a 600-wide
+// screen and shrinks with the email on a phone (max-width as a share of the row).
+// Alt text keeps the number readable with images off.
 function ilBibDigits(bib, h) {
-  return String(bib).split('').filter((c) => IL_DIGITS[c]).map((c) => {
+  const ds = String(bib).split('').filter((c) => IL_DIGITS[c]);
+  const total = ds.reduce((a, c) => a + IL_DIGITS[c].w, 0) || 1;
+  return ds.map((c) => {
     const w = Math.round(IL_DIGITS[c].w * h / 200);
-    return '<img src="https://illawarra.364.digital/bibdigit/' + c + '.png" width="' + w + '" height="' + h + '" alt="' + c + '" style="display:inline-block;width:' + w + 'px;height:' + h + 'px;border:0;margin:0 3px;font-size:' + Math.round(h * 0.8) + 'px;line-height:' + h + 'px;color:#0A0804;vertical-align:bottom">';
+    const share = Math.floor(IL_DIGITS[c].w / total * 70);   // the whole number never wider than ~70% of the bib
+    return '<img src="https://illawarra.364.digital/bibdigit/' + c + '.png" width="' + w + '" alt="' + c + '" style="display:inline-block;width:' + w + 'px;max-width:' + share + '%;height:auto;border:0;margin:0 1%;font-size:40px;color:#0A0804;vertical-align:bottom">';
   }).join('');
 }
 
@@ -5995,51 +6002,49 @@ async function ilMail(env, e) {
   if (!env.RESEND_API_KEY) return { ok: false, note: 'Email is not switched on for this demo yet (RESEND_API_KEY not set).' };
   const d = IL_DIST[e.dist];
   const gear = d.gear.map((g) => '<li style="margin:0 0 4px">' + ilEsc(g) + '</li>').join('');
-  const row = (k, v) => `<tr><td style="padding:12px 18px;border-top:1px solid #e4e1da;font-size:14px">${k}</td><td style="padding:12px 18px;border-top:1px solid #e4e1da;font-size:14px;text-align:right"><strong>${v}</strong></td></tr>`;
-  const B = "font-family:'Bebas Neue',Impact,'Arial Narrow Bold','Arial Black',Arial,sans-serif;font-weight:400";
-  const hole = '<span style="display:inline-block;width:14px;height:14px;border-radius:7px;background:#ECE9E4;border:1px solid #c9c2b4"></span>';
-  // 2.6: the race bib — race number, name, distance and age group, full 600px wide.
-  const bib = `<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="width:100%;max-width:600px;background:#ffffff;border:5px solid #222921;border-collapse:separate">
-<tr><td style="background:#222921;padding:12px 18px">
+  const row = (k, v, first) => `<tr><td style="padding:11px 14px;${first ? '' : 'border-top:1px solid #e4e1da;'}font-size:14px;white-space:nowrap">${k}</td><td style="padding:11px 14px;${first ? '' : 'border-top:1px solid #e4e1da;'}font-size:14px;text-align:right"><strong>${v}</strong></td></tr>`;
+  // 2.8: heavy type only (no narrow Bebas) and sizes that read on a 600-wide email and a phone.
+  const H = "font-family:'Arial Black','Arial Bold',Arial,Helvetica,sans-serif;font-weight:900";
+  const L = 'font-family:Arial,Helvetica,sans-serif;font-size:11px;font-weight:700;letter-spacing:1.5px;color:#6b6f69;text-transform:uppercase';
+  const hole = '<span style="display:inline-block;width:12px;height:12px;border-radius:6px;background:#ECE9E4;border:1px solid #c9c2b4"></span>';
+  const bib = `<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="width:100%;max-width:600px;background:#ffffff;border:4px solid #222921;border-collapse:separate">
+<tr><td style="background:#222921;padding:10px 14px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
-<td style="${B};color:#CCA976;font-size:17px;letter-spacing:2px;line-height:1.15">${ilEsc(IL.name.toUpperCase())} ${IL.year}</td>
-<td align="right" style="${B};color:#ECE9E4;font-size:17px;letter-spacing:2px;white-space:nowrap;padding-left:12px">${ilEsc(IL.dateShort.toUpperCase())}</td>
+<td style="${H};color:#CCA976;font-size:13px;letter-spacing:1px;line-height:1.3">${ilEsc(IL.name.toUpperCase())} ${IL.year}</td>
+<td align="right" style="${H};color:#ECE9E4;font-size:13px;letter-spacing:1px;line-height:1.3;padding-left:10px">${ilEsc(IL.dateShort.replace('Saturday ', 'Sat ').toUpperCase())}</td>
 </tr></table></td></tr>
-<tr><td style="padding:10px 14px 0"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="left">${hole}</td><td align="right">${hole}</td></tr></table></td></tr>
-<tr><td align="center" style="padding:10px 10px 0;font-size:0;line-height:0">${ilBibDigits(e.bib, 124)}</td></tr>
-<tr><td align="center" style="${B};color:#222921;font-size:46px;line-height:50px;letter-spacing:3px;padding:6px 16px 14px">${ilEsc((e.fname + ' ' + e.lname).toUpperCase())}</td></tr>
-<tr><td style="padding:0 18px 4px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-top:3px solid #CCA976"><tr>
-<td width="50%" align="center" style="padding:14px 6px 6px;border-right:1px solid #e4e1da">
-<div style="font-family:Poppins,Arial,sans-serif;font-size:12px;letter-spacing:2px;color:#6b6f69;text-transform:uppercase">Distance</div>
-<div style="${B};color:#0A0804;font-size:56px;line-height:60px;letter-spacing:2px">${d.label}</div></td>
-<td width="50%" align="center" style="padding:14px 6px 6px">
-<div style="font-family:Poppins,Arial,sans-serif;font-size:12px;letter-spacing:2px;color:#6b6f69;text-transform:uppercase">Age group</div>
-<div style="${B};color:#0A0804;font-size:56px;line-height:60px;letter-spacing:2px">${ilEsc(e.age || '—')}</div></td>
+<tr><td style="padding:8px 10px 0"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="left">${hole}</td><td align="right">${hole}</td></tr></table></td></tr>
+<tr><td align="center" style="padding:0 10px 4px;font-size:0;line-height:0">${ilBibDigits(e.bib, 96)}</td></tr>
+<tr><td align="center" style="${H};color:#222921;font-size:24px;line-height:1.2;padding:8px 14px 12px">${ilEsc((e.fname + ' ' + e.lname).toUpperCase())}</td></tr>
+<tr><td style="padding:0 14px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-top:3px solid #CCA976"><tr>
+<td width="50%" align="center" style="padding:12px 4px 4px;border-right:1px solid #e4e1da"><div style="${L}">Distance</div>
+<div style="${H};color:#0A0804;font-size:26px;line-height:1.2">${d.label}</div></td>
+<td width="50%" align="center" style="padding:12px 4px 4px"><div style="${L}">Age group</div>
+<div style="${H};color:#0A0804;font-size:26px;line-height:1.2">${ilEsc(e.age || '—')}</div></td>
 </tr></table></td></tr>
-<tr><td style="padding:6px 14px 10px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="left">${hole}</td><td align="right">${hole}</td></tr></table></td></tr>
-<tr><td style="background:#CCA976;height:10px;line-height:10px;font-size:0">&nbsp;</td></tr>
+<tr><td style="padding:4px 10px 8px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="left">${hole}</td><td align="right">${hole}</td></tr></table></td></tr>
+<tr><td style="background:#CCA976;height:8px;line-height:8px;font-size:0">&nbsp;</td></tr>
 </table>`;
-  const body = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Poppins:wght@400;600&display=swap" rel="stylesheet"></head>
-<body style="margin:0;background:#ECE9E4;font-family:Poppins,Arial,sans-serif;color:#222921">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#ECE9E4;padding:24px 0"><tr><td align="center">
+  const body = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;background:#ECE9E4;font-family:Arial,Helvetica,sans-serif;color:#222921">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#ECE9E4;padding:16px 0"><tr><td align="center">
 <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#ffffff">
-<tr><td style="background:#222921;padding:22px 28px"><img src="https://illawarra.364.digital/logo.png" alt="${ilEsc(IL.name)}" width="107" height="70" style="display:block;width:107px;height:70px;border:0"></td></tr>
-<tr><td style="padding:28px 28px 20px">
-<div style="${B};font-size:34px;letter-spacing:2px;color:#0A0804;line-height:1.1">YOU'RE IN, ${ilEsc(e.fname.toUpperCase())}</div>
-<div style="width:56px;height:3px;background:#CCA976;margin:14px 0 4px"></div>
-<p style="font-size:15px;line-height:1.6;margin:10px 0 0">Thanks for entering the ${ilEsc(IL.name)} ${IL.year}. Here is your race number.</p>
+<tr><td style="background:#222921;padding:18px 22px"><img src="https://illawarra.364.digital/logo.png" alt="${ilEsc(IL.name)}" width="92" height="60" style="display:block;width:92px;height:60px;border:0"></td></tr>
+<tr><td style="padding:22px 22px 18px">
+<div style="${H};font-size:22px;color:#0A0804;line-height:1.2">YOU'RE IN, ${ilEsc(e.fname.toUpperCase())}</div>
+<div style="width:48px;height:3px;background:#CCA976;margin:12px 0 2px"></div>
+<p style="font-size:15px;line-height:1.55;margin:10px 0 0">Thanks for entering the ${ilEsc(IL.name)} ${IL.year}. Here is your race number.</p>
 </td></tr>
 <tr><td style="padding:0">${bib}</td></tr>
-<tr><td style="padding:26px 28px 8px">
-<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border:1px solid #e4e1da;margin:0 0 20px">
-${row('Date', IL.dateLong).replace('border-top:1px solid #e4e1da;', '').replace('border-top:1px solid #e4e1da;', '')}${row('Start', d.start + ', ' + ilEsc(d.startPlace))}${row('Cut-off', d.cutoff)}
+<tr><td style="padding:22px 22px 6px">
+<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border:1px solid #e4e1da;margin:0 0 18px">
+${row('Date', IL.dateLong, true)}${row('Start', d.start + ', ' + ilEsc(d.startPlace))}${row('Cut-off', d.cutoff)}
 </table>
-<div style="${B};font-size:22px;letter-spacing:2px;color:#0A0804;margin:0 0 8px">MANDATORY GEAR FOR THE ${d.label}</div>
-<ul style="font-size:14px;line-height:1.5;margin:0 0 20px;padding-left:20px">${gear}</ul>
-<p style="font-size:14px;line-height:1.6;margin:0 0 8px">Bib pickup opens one hour before your start at the start area. Both courses finish at Hopetoun Park, Bulli Tops.</p>
+<div style="${H};font-size:15px;color:#0A0804;margin:0 0 8px">MANDATORY GEAR FOR THE ${d.label}</div>
+<ul style="font-size:14px;line-height:1.5;margin:0 0 18px;padding-left:20px">${gear}</ul>
+<p style="font-size:14px;line-height:1.55;margin:0 0 8px">Bib pickup opens one hour before your start at the start area. Both courses finish at Hopetoun Park, Bulli Tops.</p>
 </td></tr>
-<tr><td style="padding:18px 28px 26px;font-size:12px;line-height:1.5;color:#6b6f69;border-top:1px solid #eee">This is a 364 Digital demonstration entry. Nothing has been charged.</td></tr>
+<tr><td style="padding:16px 22px 22px;font-size:12px;line-height:1.5;color:#6b6f69;border-top:1px solid #eee">This is a 364 Digital demonstration entry. Nothing has been charged.</td></tr>
 </table></td></tr></table></body></html>`;
   try {
     const res = await fetch('https://api.resend.com/emails', {
