@@ -18,9 +18,13 @@
  * (read only) · REG_DB run21syd (read only) · service TIMING run21syd-timing-2026.
  * Secrets: DASH_PASSWORD, RESEND_API_KEY.
  */
-const BUILD = '017-2.3';
+const BUILD = '017-2.4';
 /*
  * CHANGELOG (newest first, old entries never edited)
+ *   017-2.4  4 Dec 2026  Camera (/dashboard/snap): photograph a race number on a phone,
+ *                        Claude reads it, the photo becomes that runner's hero
+ *                        image and the phone opens their results page. Photos in
+ *                        R2 illawarra-snaps (binding SNAPS), table snaps.
  *   017-2.3  2 Dec 2026  Discounts: example code RUNSYD → TRAVERSE10.
  *   017-2.2  2 Dec 2026  Photos in the dashboard: a Photos screen (Entries group) with
  *                        every Race 1 runner's photos, live search and distance
@@ -3790,7 +3794,7 @@ const EMBED_ALLOW = [];
 const ND = { cookie: 'r21_dash', days: 14, visit: 'r21sid', door: 'r21door' };
 
 const ND_GROUPS = [
-  ['Entries', [['season', 'Season'], ['entries', 'Entries'], ['numbers', 'Numbers'], ['photos', 'Photos']]],   // 017: Photos
+  ['Entries', [['season', 'Season'], ['entries', 'Entries'], ['numbers', 'Numbers'], ['photos', 'Photos'], ['snap', 'Camera']]],   // 017: Photos, Camera
   ['Events', [['pricing', 'Pricing'], ['discounts', 'Discounts']]],
   ['Money', [['bank', 'Bank account']]],
   ['Talking to people', [['campaigns', 'Campaigns']]],
@@ -5865,6 +5869,7 @@ async function ilReady(env) {
   await env.DB.batch([
     env.DB.prepare('CREATE TABLE IF NOT EXISTS results (bib INTEGER PRIMARY KEY, time_ms INTEGER, status TEXT NOT NULL, from_race TEXT, thumb TEXT)'),
     env.DB.prepare('CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)'),
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS snaps (key TEXT PRIMARY KEY, bib INTEGER, read TEXT, at INTEGER NOT NULL)'),
   ]);
   const seeded = await env.DB.prepare("SELECT v FROM meta WHERE k = 'seeded_r1'").first();
   if (!seeded) await ilSeed(env);
@@ -6006,7 +6011,8 @@ ${row('Name', ilEsc(e.fname) + ' ' + ilEsc(e.lname))}${row('Distance', d.label)}
 }
 
 // ------------------------------------------------------------------ LOOKUP + RESULTS
-const IL_ROWS = `SELECT s.bib, e.fname, e.lname, s.distance, e.gender, e.age_group, r.status, r.time_ms, r.thumb
+const IL_ROWS = `SELECT s.bib, e.fname, e.lname, s.distance, e.gender, e.age_group, r.status, r.time_ms, r.thumb,
+  (SELECT n.key FROM snaps n WHERE n.bib = s.bib ORDER BY n.at DESC LIMIT 1) AS snap
   FROM starts s JOIN entries e ON e.id = s.entry_id LEFT JOIN results r ON r.bib = s.bib
   WHERE s.race_code = 'R1' AND s.status = 'active'`;
 
@@ -6018,7 +6024,7 @@ async function ilLookupApi(env, q) {
   return { rows: rows.map((r) => ({
     bib: r.bib, name: r.fname + ' ' + r.lname, distance: (IL_DIST[r.distance] || {}).label || r.distance,
     gender: r.gender || '', age: r.age_group || '', status: r.status || 'ENTERED',
-    time: r.status === 'FIN' ? ilTime(r.time_ms) : '', photo: r.thumb ? '/photo/' + r.bib + '/' + r.thumb : '',
+    time: r.status === 'FIN' ? ilTime(r.time_ms) : '', photo: r.snap ? '/snap/' + r.snap : (r.thumb ? '/photo/' + r.bib + '/' + r.thumb : ''),
   })) };
 }
 
@@ -6064,6 +6070,8 @@ async function ilRunnerApi(env, bib) {
     } catch (_) { /* photos are a bonus */ }
   }
   if (!hero && photos.length) hero = photos[photos.length - 1].src;
+  // 2.4: a photo taken with the Camera page is their hero, and first in the list.
+  if (e.snap) { hero = '/snap/' + e.snap; photos.unshift({ src: hero, point: '', at: 0 }); }
   return {
     ok: true, bib, name: e.fname + ' ' + e.lname, fname: e.fname, distance: (IL_DIST[e.distance] || {}).label || e.distance,
     gender: e.gender || '', age: e.age_group || '', status: e.status || 'ENTERED', time: me ? ilTime(me.time_ms) : '',
@@ -6105,7 +6113,7 @@ async function ilLogo(env) {
 async function ilHealth(env) {
   const n = await one(env, "SELECT COUNT(*) AS n, SUM(o.payment_ref LIKE 'DEMO-%') AS demo, MAX(s.bib) AS last FROM starts s JOIN entries e ON e.id = s.entry_id JOIN orders o ON o.payment_ref = e.payment_ref WHERE s.race_code = 'R1'");
   return { build: BUILD, base: 'RUN21SYD 009 ' + BASE_BUILD, db: !!env.DB, kv: !!env.KV, timingDb: !!env.TIMING_DB, regDb: !!env.REG_DB,
-    photos: !!env.TIMING, email: !!env.RESEND_API_KEY, dashPassword: !!env.DASH_PASSWORD,
+    photos: !!env.TIMING, email: !!env.RESEND_API_KEY, dashPassword: !!env.DASH_PASSWORD, camera: !!env.SNAPS, reader: !!env.ANTHROPIC_API_KEY,
     entries: n ? n.n : 0, demo: n ? (n.demo || 0) : 0, lastBib: n ? n.last : null };
 }
 
@@ -6219,7 +6227,7 @@ table.res td{padding:11px 12px;border-bottom:1px solid var(--line);font-size:14p
 table.res tr.rw{cursor:pointer}table.res tr.rw:hover td{background:#f7f6f3}
 table.res td.p{font-family:'Bebas Neue',Impact,sans-serif;font-size:22px;color:var(--ink);width:56px}
 table.res td.tm{font-family:'Bebas Neue',Impact,sans-serif;font-size:22px;letter-spacing:1px;text-align:right}
-.runner-hero{position:relative;min-height:420px;background:var(--green) center/cover;display:flex;align-items:flex-end;border-bottom:3px solid var(--gold)}
+.runner-hero{position:relative;min-height:420px;background:var(--green) center 28%/cover;display:flex;align-items:flex-end;border-bottom:3px solid var(--gold)}
 .runner-hero:before{content:"";position:absolute;inset:0;background:linear-gradient(0deg,rgba(20,24,19,.85) 0%,rgba(20,24,19,.2) 60%)}
 .runner-hero .wrap{position:relative;width:100%;padding-bottom:34px}
 .runner-hero h1{color:var(--stone);font-size:clamp(40px,6vw,72px);letter-spacing:2px}
@@ -6241,6 +6249,11 @@ footer.foot img{height:56px}
 footer.foot a{color:var(--gold)}
 .demo{background:var(--gold);color:var(--green);text-align:center;font-size:12px;padding:6px 10px;letter-spacing:.5px}
 
+.snap{padding:40px 0 70px}
+.snap p{max-width:560px}
+.snap-go{font-size:30px;padding:26px 34px;margin:10px 0 18px;width:100%;max-width:480px;justify-content:center}
+.snap-state{font-weight:600;min-height:24px;margin-bottom:14px}
+.snap-prev{max-width:480px;width:100%;margin-bottom:14px;border:1px solid var(--line)}
 .lk-hero{position:relative;background:var(--green) center 40%/cover no-repeat;border-bottom:3px solid var(--gold);padding:90px 0 70px}
 .lk-hero:before{content:"";position:absolute;inset:0;background:linear-gradient(90deg,rgba(20,24,19,.85) 0%,rgba(20,24,19,.55) 60%,rgba(20,24,19,.35) 100%)}
 .lk-hero .wrap{position:relative}
@@ -6601,6 +6614,106 @@ function ilDashPhotosScript(D) {
   draw();
 }
 
+// ------------------------------------------------------------------ CAMERA (017-2.4)
+// /dashboard/snap — on a phone, signed in to the dashboard. Take a photo of a
+// race number: Claude reads the number, the photo is kept in R2 (SNAPS) and
+// becomes that runner's hero image, and the phone opens their results page.
+const IL_MODEL = 'claude-haiku-5-5';
+const IL_SNAP_PROMPT = 'This photo shows a person with a race number (bib). Read the race number. ' +
+  'Reply with JSON only, like {"bib":"1158"} — digits only. If there are several, give the largest, clearest one. If you cannot see a race number, reply {"bib":""}.';
+
+async function ilReadBib(env, buf) {
+  const key = String(env.ANTHROPIC_API_KEY || '').trim();
+  if (!key) return { bib: '', error: 'ANTHROPIC_API_KEY is not set on the illawarra Worker.' };
+  let bin = '';
+  const bytes = new Uint8Array(buf);
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  const body = { model: IL_MODEL, max_tokens: 60, messages: [{ role: 'user', content: [
+    { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: btoa(bin) } }, { type: 'text', text: IL_SNAP_PROMPT }] }] };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const res = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (res.status === 429 || res.status === 529 || res.status >= 500) { await new Promise((r) => setTimeout(r, 1200 * (attempt + 1))); continue; }
+    if (!res.ok) return { bib: '', error: 'The number reader said ' + res.status + '.' };
+    const data = await res.json();
+    const text = (data.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('');
+    const m = text.match(/"bib"\s*:\s*"?(\d*)"?/);
+    return { bib: m ? m[1] : (text.match(/\d{3,6}/) || [''])[0] };
+  }
+  return { bib: '', error: 'The number reader is busy. Try again.' };
+}
+
+async function ilSnapBibExists(env, bib) {
+  return !!(await one(env, "SELECT 1 AS ok FROM starts WHERE race_code = 'R1' AND status = 'active' AND bib = ?", [parseInt(bib, 10)]));
+}
+
+async function ilSnapUpload(env, request) {
+  if (!env.SNAPS) return { ok: false, error: 'Photo storage (SNAPS) is not connected.' };
+  const buf = await request.arrayBuffer();
+  if (buf.byteLength < 1000 || buf.byteLength > 8000000) return { ok: false, error: 'That photo did not come through. Try again.' };
+  const key = Date.now() + '-' + crypto.randomUUID().replace(/-/g, '').slice(0, 10);
+  await env.SNAPS.put('snaps/' + key + '.jpg', buf, { httpMetadata: { contentType: 'image/jpeg' } });
+  const r = await ilReadBib(env, buf);
+  if (r.bib && await ilSnapBibExists(env, r.bib)) {
+    await env.DB.prepare('INSERT INTO snaps (key, bib, read, at) VALUES (?,?,?,?)').bind(key, parseInt(r.bib, 10), r.bib, Date.now()).run();
+    return { ok: true, bib: parseInt(r.bib, 10), url: '/results/' + parseInt(r.bib, 10) };
+  }
+  await env.DB.prepare('INSERT INTO snaps (key, bib, read, at) VALUES (?,NULL,?,?)').bind(key, r.bib || '', Date.now()).run();
+  return { ok: false, key, read: r.bib || '', photo: '/snap/' + key,
+    error: r.error || (r.bib ? 'Race number ' + r.bib + ' is not entered in this event.' : 'No race number could be read.') };
+}
+
+async function ilSnapAssign(env, b) {
+  const key = String(b.key || '').replace(/[^0-9a-z-]/g, '');
+  const bib = parseInt(b.bib, 10);
+  if (!key || !bib) return { ok: false, error: 'Type a race number.' };
+  if (!(await ilSnapBibExists(env, bib))) return { ok: false, error: 'Race number ' + bib + ' is not entered in this event.' };
+  await env.DB.prepare('UPDATE snaps SET bib = ?, at = ? WHERE key = ?').bind(bib, Date.now(), key).run();
+  return { ok: true, bib, url: '/results/' + bib };
+}
+
+async function ilSnapServe(env, key) {
+  if (!env.SNAPS) return new Response('Not found', { status: 404 });
+  const o = await env.SNAPS.get('snaps/' + key + '.jpg');
+  if (!o) return new Response('Not found', { status: 404 });
+  return new Response(o.body, { headers: { 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=86400' } });
+}
+
+function ilSnapPage() {
+  const body = `<section class="snap"><div class="wrap">
+<h1 class="h-dark">Camera</h1><div class="rule"></div>
+<p>Photograph a race number. The number is read straight off the photo, the photo becomes that runner's hero image, and their results page opens.</p>
+<label class="btn btn-gold snap-go" id="go"><input type="file" accept="image/*" capture="environment" id="cam" hidden>Take a photo</label>
+<div class="snap-state" id="st"></div>
+<div id="fix" hidden>
+<img id="fiximg" alt="" class="snap-prev">
+<label class="f" for="fb">Race number</label>
+<div style="display:flex;gap:10px"><input class="t" id="fb" inputmode="numeric" autocomplete="off" style="max-width:200px"><button type="button" class="btn btn-gold" id="fgo">Use this number</button></div>
+</div>
+</div></section>`;
+  const script = `
+var KEY='';
+function $(i){return document.getElementById(i);}
+function st(t,bad){$('st').textContent=t;$('st').style.color=bad?'#7a2e10':'';}
+function shrink(file){return new Promise(function(ok,no){var img=new Image();img.onload=function(){var m=1600,w=img.naturalWidth,h=img.naturalHeight,s=Math.min(1,m/Math.max(w,h));
+ var c=document.createElement('canvas');c.width=Math.round(w*s);c.height=Math.round(h*s);c.getContext('2d').drawImage(img,0,0,c.width,c.height);c.toBlob(function(b){b?ok(b):no();},'image/jpeg',0.86);};
+ img.onerror=no;img.src=URL.createObjectURL(file);});}
+$('cam').addEventListener('change',function(){var f=this.files&&this.files[0];if(!f)return;$('fix').hidden=true;st('Reading the race number…');
+ shrink(f).then(function(b){return fetch('/dashboard/snap/upload',{method:'POST',headers:{'content-type':'image/jpeg'},body:b});})
+ .then(function(r){if(r.status===401){location.href='/dashboard';throw 0;}return r.json();}).then(function(j){
+  if(j.ok){st('Race number '+j.bib+'. Opening their page…');location.href=j.url;return;}
+  KEY=j.key;st(j.error||'Could not read it.',true);$('fiximg').src=j.photo;$('fb').value=j.read||'';$('fix').hidden=false;$('fb').focus();
+ }).catch(function(e){if(e!==0)st('That did not work. Try again.',true);});
+ this.value='';});
+$('fgo').addEventListener('click',function(){fetch('/dashboard/snap/assign',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({key:KEY,bib:$('fb').value})})
+ .then(function(r){return r.json();}).then(function(j){if(j.ok){location.href=j.url;}else st(j.error,true);});});
+`;
+  return ilShell('Camera', body, '/dashboard/snap', script);
+}
+
 // ------------------------------------------------------------------ FRONT DOOR
 const IL_OFF = /^\/(api\/checkout|api\/shopify(\/.*)?|api\/manage(\/.*)?|manage|embed(\/.*)?|thanks|dashboard\/classic)$/;
 
@@ -6625,6 +6738,14 @@ export default {
         if (p === '/api/results') return json(await ilResultsApi(env));
         const ar = p.match(/^\/api\/runner\/(\d+)$/);
         if (ar) return json(await ilRunnerApi(env, ar[1]));
+      }
+      const sn = p.match(/^\/snap\/([0-9a-z-]+)$/);
+      if (sn && request.method === 'GET') return await ilSnapServe(env, sn[1]);
+      if (p === '/dashboard/snap' || p.indexOf('/dashboard/snap/') === 0) {
+        if (!(await ndAuthed(request, env))) return p === '/dashboard/snap' ? Response.redirect(url.origin + '/dashboard', 302) : json({ ok: false, error: 'Signed out' }, 401);
+        if (p === '/dashboard/snap' && request.method === 'GET') return ilHtml(ilSnapPage());
+        if (p === '/dashboard/snap/upload' && request.method === 'POST') return json(await ilSnapUpload(env, request));
+        if (p === '/dashboard/snap/assign' && request.method === 'POST') return json(await ilSnapAssign(env, await request.json().catch(() => ({}))));
       }
       if (request.method === 'OPTIONS' && p === '/api/logo') return new Response(null, { headers: IL_CORS });
       if (request.method === 'POST' && p === '/api/logo') return await ilLogoUpload(env, request);

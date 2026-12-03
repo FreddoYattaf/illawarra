@@ -49,3 +49,9 @@ database_id = "f9dfb8be-6ab3-4e27-93ab-eb4e70376eab"
 [[services]]
 binding = "TIMING"
 service = "run21syd-timing-2026"
+
+# R2 — photos taken on the Camera page (/dashboard/snap). Each becomes that
+# runner's hero image.
+[[r2_buckets]]
+binding = "SNAPS"
+bucket_name = "illawarra-snaps"
