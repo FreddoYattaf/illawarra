@@ -18,9 +18,12 @@
  * (read only) · REG_DB run21syd (read only) · service TIMING run21syd-timing-2026.
  * Secrets: DASH_PASSWORD, RESEND_API_KEY.
  */
-const BUILD = '017-2.8';
+const BUILD = '017-2.9';
 /*
  * CHANGELOG (newest first, old entries never edited)
+ *   017-2.9  4 Dec 2026  New entrants show on the Results tab (Entered · race not
+ *                        started, with their camera photo) and their page says
+ *                        "No results yet. Race not started." under the hero photo.
  *   017-2.8  4 Dec 2026  Email resized for 600 wide and phones: heavy Arial Black type
  *                        (no narrow Bebas), race number digits shrink on a phone.
  *   017-2.7  4 Dec 2026  Race numbers in Unbounded ExtraBold (364 Digital's font): the
@@ -6084,7 +6087,8 @@ async function ilRanked(env) {
       r.place = i + 1; g[r.gender] = (g[r.gender] || 0) + 1; r.gPlace = g[r.gender];
       const k = r.gender + '|' + r.age_group; ag[k] = (ag[k] || 0) + 1; r.agPlace = ag[k];
     });
-    out[d] = { finishers: fin, dnf: rows.filter((r) => r.distance === d && r.status === 'DNF').sort((a, b) => a.lname.localeCompare(b.lname)), genderCount: g };
+    out[d] = { finishers: fin, dnf: rows.filter((r) => r.distance === d && r.status === 'DNF').sort((a, b) => a.lname.localeCompare(b.lname)), genderCount: g,
+      entered: rows.filter((r) => r.distance === d && !r.status).sort((a, b) => a.bib - b.bib) };   // 2.9: signed up, race not started
   }
   return out;
 }
@@ -6094,6 +6098,7 @@ async function ilResultsApi(env) {
   for (const d of IL_ORDER) out[d] = {
     finishers: r[d].finishers.map((x) => ({ bib: x.bib, name: x.fname + ' ' + x.lname, gender: x.gender || '', age: x.age_group, time: ilTime(x.time_ms), place: x.place, gPlace: x.gPlace })),
     dnf: r[d].dnf.map((x) => ({ bib: x.bib, name: x.fname + ' ' + x.lname })),
+    entered: r[d].entered.map((x) => ({ bib: x.bib, name: x.fname + ' ' + x.lname, age: x.age_group || '', photo: x.snap ? '/snap/' + x.snap : '' })),
   };
   return { distances: out };
 }
@@ -6300,6 +6305,9 @@ footer.foot a{color:var(--gold)}
 .snap-go{font-size:30px;padding:26px 34px;margin:10px 0 18px;width:100%;max-width:480px;justify-content:center}
 .snap-state{font-weight:600;min-height:24px;margin-bottom:14px}
 .snap-prev{max-width:480px;width:100%;margin-bottom:14px;border:1px solid var(--line)}
+.nores{max-width:900px;border:1px solid var(--line);border-left:6px solid var(--gold);padding:22px 24px;font-size:20px;color:var(--ink)}
+.nores b{font-family:'Bebas Neue',Impact,sans-serif;font-weight:400;font-size:34px;letter-spacing:1px;margin-right:8px}
+.nores span{display:block;font-size:14px;color:var(--muted);margin-top:4px}
 .lk-hero{position:relative;background:var(--green) center 40%/cover no-repeat;border-bottom:3px solid var(--gold);padding:90px 0 70px}
 .lk-hero:before{content:"";position:absolute;inset:0;background:linear-gradient(90deg,rgba(20,24,19,.85) 0%,rgba(20,24,19,.55) 60%,rgba(20,24,19,.35) 100%)}
 .lk-hero .wrap{position:relative}
@@ -6545,9 +6553,12 @@ function draw(){if(!D)return;var f=document.getElementById('f').value.trim().toL
  var rows=d.finishers.filter(function(r){return !f||r.name.toLowerCase().indexOf(f)>=0||String(r.bib)===f;});
  var h='<table class="res"><thead><tr><th>Place</th><th>Name</th><th class="hide">Bib</th><th class="hide">Gender</th><th class="hide">Age</th><th style="text-align:right">Time</th></tr></thead><tbody>'+
  rows.map(function(r){return '<tr class="rw" data-bib="'+r.bib+'"><td class="p">'+r.place+'</td><td><strong>'+ilEsc(r.name)+'</strong></td><td class="hide">'+r.bib+'</td><td class="hide">'+r.gender+' '+r.gPlace+'</td><td class="hide">'+ilEsc(r.age||'')+'</td><td class="tm">'+r.time+'</td></tr>';}).join('')+'</tbody></table>';
+ var en=(d.entered||[]).filter(function(r){return !f||r.name.toLowerCase().indexOf(f)>=0||String(r.bib)===f;});
+ var eh=en.length?'<p class="bebas" style="font-size:22px;letter-spacing:2px;margin:0 0 8px">Entered · race not started</p><div class="lk-grid" style="margin-bottom:30px">'+en.map(function(r){return '<a class="lk-card" href="/results/'+r.bib+'">'+(r.photo?'<div class="lk-pic" style="background-image:url(\\''+r.photo+'\\')"></div>':'<div class="lk-pic none"><span>'+r.bib+'</span></div>')+'<div class="lk-body"><div class="lk-top"><span class="lk-bib">'+r.bib+'</span><span class="lk-dist">'+(T==='19'?'19KM':'6KM')+'</span></div><div class="lk-name">'+ilEsc(r.name)+'</div><div class="lk-meta">'+ilEsc(r.age)+'</div><div class="lk-time dim">No results yet</div></div></a>';}).join('')+'</div>':'';
+ h=eh+h;
  var dn=d.dnf.filter(function(r){return !f||r.name.toLowerCase().indexOf(f)>=0;});
  if(dn.length)h+='<p class="bebas" style="font-size:20px;letter-spacing:2px;margin:28px 0 6px">Did not finish</p><p>'+dn.map(function(r){return '<a href="/results/'+r.bib+'">'+ilEsc(r.name)+'</a>';}).join(' · ')+'</p>';
- document.getElementById('out').innerHTML=rows.length||dn.length?h:'<p>Nobody matches.</p>';}
+ document.getElementById('out').innerHTML=rows.length||dn.length||en.length?h:'<p>Nobody matches.</p>';}
 document.querySelectorAll('[data-tab]').forEach(function(b){b.addEventListener('click',function(){document.querySelectorAll('[data-tab]').forEach(function(x){x.classList.remove('on');});b.classList.add('on');T=b.dataset.tab;draw();});});
 document.getElementById('f').addEventListener('input',draw);
 document.getElementById('out').addEventListener('click',function(e){var tr=e.target.closest('tr[data-bib]');if(tr)location.href='/results/'+tr.dataset.bib;});
@@ -6577,9 +6588,10 @@ fetch('/api/runner/${ilEsc(bib)}').then(function(r){return r.json();}).then(func
   :j.status==='DNF'?[['Result','DNF'],['Distance',j.distance],['Gender',j.gender],['Age group',j.age]]
   :j.status==='ENTERED'||j.status==='DNS'?[['Status','Entered'],['Distance',j.distance],['Gender',j.gender],['Age group',j.age]]
   :[['Result',j.status],['Distance',j.distance],['Gender',j.gender],['Age group',j.age]];
- document.getElementById('stats').innerHTML=st.map(function(s){return '<div><small>'+ilEsc(s[0])+'</small><b>'+ilEsc(s[1]||'–')+'</b></div>';}).join('');
+ if(j.status==='ENTERED'){document.getElementById('stats').outerHTML='<div class="nores"><b>No results yet.</b> Race not started.<span>'+ilEsc([j.distance,j.gender,j.age].filter(Boolean).join(' · '))+'</span></div>';}
+ else document.getElementById('stats').innerHTML=st.map(function(s){return '<div><small>'+ilEsc(s[0])+'</small><b>'+ilEsc(s[1]||'–')+'</b></div>';}).join('');
  var g=document.getElementById('gal');
- if(!j.photos.length){document.getElementById('ph-h').style.display='none';g.innerHTML='<p>No photos for this runner.</p>';return;}
+ if(!j.photos.length){document.getElementById('ph-h').style.display='none';g.innerHTML=j.status==='ENTERED'?'':'<p>No photos for this runner.</p>';return;}
  g.innerHTML=j.photos.map(function(p){return '<button type="button" data-src="'+p.src+'"><img loading="lazy" src="'+p.src+'" alt="'+ilEsc(j.name)+'"></button>';}).join('');
  g.addEventListener('click',function(e){var b=e.target.closest('[data-src]');if(!b)return;document.getElementById('vi').src=b.dataset.src;document.getElementById('vw').style.display='flex';});
 });
